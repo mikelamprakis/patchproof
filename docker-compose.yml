@@ -1,0 +1,19 @@
+# Local infrastructure for PatchProof. The app itself runs with Maven (see README).
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: patchproof
+      POSTGRES_USER: patchproof
+      POSTGRES_PASSWORD: patchproof
+    ports:
+      - "5434:5432"
+    volumes:
+      - patchproof-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U patchproof"]
+      interval: 2s
+      retries: 30
+
+volumes:
+  patchproof-db:

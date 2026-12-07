@@ -1,0 +1,31 @@
+spring:
+  application:
+    name: patchproof
+  datasource:
+    url: ${PATCHPROOF_DB_URL:jdbc:postgresql://localhost:5434/patchproof}
+    username: ${PATCHPROOF_DB_USER:patchproof}
+    password: ${PATCHPROOF_DB_PASSWORD:patchproof}
+  servlet:
+    multipart:
+      max-file-size: 20MB
+  threads:
+    virtual:
+      enabled: true
+
+server:
+  port: ${PORT:8085}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+
+patchproof:
+  osv:
+    base-url: ${PATCHPROOF_OSV_URL:https://api.osv.dev}
+  jobs:
+    poll-interval: 1s
+  security:
+    # Operators come from the environment or a profile; passwords must be encoded ({bcrypt}...).
+    operators: []

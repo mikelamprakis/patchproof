@@ -1,0 +1,14 @@
+# Local demo: recorded OSV fixtures served by the app itself, one demo operator.
+patchproof:
+  osv:
+    base-url: http://localhost:${server.port}/mock-osv
+  demo:
+    mock-osv:
+      enabled: true
+      fixtures-dir: ${PATCHPROOF_FIXTURES_DIR:../demo/osv-fixtures}
+      scenario: day1
+      page-size: 1   # one vuln per page, so every multi-advisory package exercises OSV pagination
+  security:
+    operators:
+      - username: operator
+        password: "{bcrypt}$2y$10$h9e9ltaMPk6ubTTTrMtVOOuWhHW/hU6O0njuv9WR9h/eRAWeSBw3C"   # "patchproof"
