@@ -70,6 +70,43 @@ public final class GitWorkspace {
         return cmd;
     }
 
+    /** The diff of the working tree against {@code base} (a commit, or HEAD), with stat-free unified output. */
+    public String diff(String base) throws IOException {
+        return text("diff", "--no-color", "--no-ext-diff", base);
+    }
+
+    /** Files changed in the working tree since HEAD, relative to the working copy. */
+    public List<String> changedFiles() throws IOException {
+        String out = text("diff", "--name-only", "HEAD");
+        return out.isBlank() ? List.of() : List.of(out.split("\n"));
+    }
+
+    /** Discards uncommitted edits to tracked files. */
+    public void restoreWorkingTree() {
+        run(dir, List.of("git", "checkout", "--quiet", "--", "."));
+    }
+
+    public String head() throws IOException {
+        return output("rev-parse", "HEAD");
+    }
+
+    /** Full output of a read-only git command (the runner's "$ command" header line is dropped). */
+    private String text(String... args) throws IOException {
+        Path out = Files.createTempFile("pp-git", ".out");
+        try {
+            List<String> cmd = new ArrayList<>(List.of("git"));
+            cmd.addAll(List.of(args));
+            var result = runner.run(cmd, dir, out, TIMEOUT);
+            if (!result.ok()) throw new IllegalStateException("git " + args[0] + " failed");
+            List<String> lines = Files.readAllLines(out);
+            int start = 0;
+            while (start < lines.size() && !lines.get(start).startsWith("$ ")) start++;
+            return String.join("\n", lines.subList(Math.min(start + 1, lines.size()), lines.size())).strip();
+        } finally {
+            Files.deleteIfExists(out);
+        }
+    }
+
     private String output(String... args) throws IOException {
         Path out = Files.createTempFile("pp-git", ".out");
         try {

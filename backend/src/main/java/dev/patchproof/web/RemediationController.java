@@ -47,7 +47,7 @@ public class RemediationController {
                         SELECT a.id, a.repository_id, r.full_name AS repository, a.status, a.outcome, a.base_commit,
                                a.branch, a.patch_commit, NULLIF(a.plan::text, '{}') AS plan_json,
                                NULLIF(a.verification::text, '{}') AS verification_json,
-                               NULLIF(a.build::text, '{}') AS build_json, a.error,
+                               NULLIF(a.build::text, '{}') AS build_json, a.repair::text AS repair_json, a.error,
                                a.attempts, a.created_at, a.started_at, a.completed_at,
                                (a.log_path IS NOT NULL AND (a.patch_commit IS NOT NULL OR a.outcome = 'FAILED')) AS has_log,
                                pr.number AS pr_number, pr.url AS pr_url, pr.draft AS pr_draft, pr.head_sha AS pr_head_sha

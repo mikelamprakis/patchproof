@@ -39,4 +39,24 @@ public final class RemediationModel {
             return "PASSED".equals(status);
         }
     }
+
+    /** One tool call of the repair loop: APPLIED, REFUSED (policy or limits) or FAILED (e.g. text not found). */
+    public record RepairEdit(String tool, String file, String status, String reason, int linesChanged) {}
+
+    /** One repair attempt: the model's edits, then the original build rerun by PatchProof. */
+    public record RepairAttempt(int number, long durationMs, String summary, String stopReason, List<RepairEdit> edits,
+                                String buildStatus, String failedStage, List<String> errorExcerpt) {}
+
+    /**
+     * The bounded AI repair of a build the upgrade broke. status: REPAIRED (build passes, repair committed),
+     * FAILED (still failing; edits discarded), NO_EDITS (the model proposed nothing usable), ERROR (the model could
+     * not be reached). needsReview lists changed files a person must review before the PR is ready.
+     */
+    public record Repair(String status, String provider, String note, String originalStage, List<String> originalErrors,
+                         List<RepairAttempt> attempts, String diff, String commit, List<String> changedFiles,
+                         List<String> needsReview) {
+        public boolean repaired() {
+            return "REPAIRED".equals(status);
+        }
+    }
 }

@@ -75,6 +75,19 @@ Set `PATCHPROOF_NOTIFY` (the recipients) and the `SPRING_MAIL_*` settings in `de
 `docker compose -f deploy/compose.yaml up -d`. Without a mail host, PatchProof still writes every email to its
 outbox, and the dashboard shows each email and its delivery status.
 
+## AI repair (optional)
+
+To let Claude repair builds that an upgrade breaks, set these in `.env` and restart:
+
+```
+PATCHPROOF_REPAIR_PROVIDER=anthropic
+ANTHROPIC_API_KEY=...
+```
+
+Then turn on **AI repair** for each repository that should use it, on the Repositories page. The model only
+proposes edits to source files; PatchProof applies them within fixed limits and reruns the build in the sandbox.
+See "AI repair (Claude)" in the README for the guardrails.
+
 ## Update
 
 ```bash

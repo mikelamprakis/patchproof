@@ -2,19 +2,20 @@ import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import {
   ArrowLeft, ArrowSquareOut, ArrowsClockwise, CheckCircle, EnvelopeSimple, FileText, GitPullRequest,
-  Prohibit, Terminal, WarningOctagon, XCircle,
+  Prohibit, Sparkle, Terminal, WarningOctagon, XCircle,
 } from "@phosphor-icons/react";
-import { api, type Attempt, type EmailDelivery, type Outcome, type ScanRun } from "../api";
+import { api, type Attempt, type EmailDelivery, type Outcome, type Repair, type ScanRun } from "../api";
 import { ErrorAlert, SkeletonRows, StatusBadge, duration, formatTime, shortSha, useLoad } from "../components/ui";
 import { RunCard, isActive } from "./ScansPage";
 
-const ATTEMPT_STAGES = ["PENDING", "PLANNING", "PATCHING", "RESOLVING", "BUILDING", "PUBLISHING", "DONE"];
+const ATTEMPT_STAGES = ["PENDING", "PLANNING", "PATCHING", "RESOLVING", "BUILDING", "REPAIRING", "PUBLISHING", "DONE"];
 const ATTEMPT_STAGE_LABEL: Record<string, string> = {
   PENDING: "Waiting for a worker",
   PLANNING: "Choosing fixed versions",
   PATCHING: "Patching on an isolated branch",
   RESOLVING: "Resolving and re-checking OSV",
   BUILDING: "Building and testing",
+  REPAIRING: "Repairing the build and rebuilding",
   PUBLISHING: "Pushing and opening the PR",
 };
 
@@ -204,6 +205,17 @@ function AttemptCard({ attempt: a, onRetried }: { attempt: Attempt; onRetried: (
               label={a.build ? (a.build.status === "PASSED" ? "Build and tests passed" : a.build.status === "NOT_RUN" ? "Build not run" : `Build failed${a.build.failedStage ? ` at ${a.build.failedStage}` : ""}`) : "Build"}
               detail={a.build ? `${a.build.command} · ${(a.build.durationMs / 1000).toFixed(1)} s${a.build.note ? ` · ${a.build.note}` : ""}` : undefined}
             />
+            {a.repair && a.repair.status !== "UNAVAILABLE" && (
+              <Check
+                ok={a.repair.status === "REPAIRED" ? a.repair.needsReview.length === 0 : false}
+                label={a.repair.status === "REPAIRED"
+                  ? a.repair.needsReview.length === 0 ? "Repaired automatically" : "Repaired automatically, needs review"
+                  : "Automated repair did not fix the build"}
+                detail={a.repair.status === "REPAIRED"
+                  ? `the upgrade broke ${a.repair.originalStage ?? "the build"}; ${a.repair.changedFiles.length} file${a.repair.changedFiles.length === 1 ? "" : "s"} changed`
+                  : a.repair.note}
+              />
+            )}
           </ul>
         ) : null}
 
@@ -278,6 +290,8 @@ function AttemptCard({ attempt: a, onRetried }: { attempt: Attempt; onRetried: (
           </details>
         )}
 
+        {a.repair && <RepairPanel repair={a.repair} />}
+
         {(a.baseCommit || a.patchCommit) && (
           <dl className="dl compact">
             <dt>Base commit</dt><dd><code title={a.baseCommit ?? ""}>{shortSha(a.baseCommit)}</code></dd>
@@ -301,6 +315,76 @@ function AttemptCard({ attempt: a, onRetried }: { attempt: Attempt; onRetried: (
         )}
       </div>
     </article>
+  );
+}
+
+const EDIT_STATUS: Record<string, string> = { APPLIED: "ok", REFUSED: "fail", FAILED: "warn" };
+
+/** What the AI repair changed and why, attempt by attempt, with the diff. */
+function RepairPanel({ repair }: { repair: Repair }) {
+  if (repair.status === "UNAVAILABLE") {
+    return <p className="subtle repair-note"><Sparkle size={16} aria-hidden /> {repair.note}</p>;
+  }
+  const repaired = repair.status === "REPAIRED";
+  return (
+    <section className="repair" aria-label="Automated repair">
+      <div className="repair-head">
+        <h4 className="row"><Sparkle size={16} aria-hidden /> Automated repair</h4>
+        <span className={`badge ${repaired ? (repair.needsReview.length ? "warn" : "ok") : "fail"}`}>
+          {repaired ? (repair.needsReview.length ? "Needs review" : "Build passes") : "Not repaired"}
+        </span>
+      </div>
+      <p className="subtle">
+        {repair.note} Proposed by {repair.provider}; PatchProof applied the edits within its limits and reran the original build.
+      </p>
+      {repair.needsReview.length > 0 && (
+        <div className="alert warn-soft" role="note">Review before merging: {repair.needsReview.join(", ")}</div>
+      )}
+      <ol className="repair-attempts">
+        {repair.attempts.map((t) => (
+          <li key={t.number}>
+            <div className="row" style={{ justifyContent: "space-between", gap: 8 }}>
+              <span style={{ fontWeight: 500 }}>Attempt {t.number}</span>
+              <span className="subtle">
+                {t.buildStatus == null ? "not rebuilt" : t.buildStatus === "PASSED" ? "rebuild passed" : `rebuild ${t.buildStatus.toLowerCase()}${t.failedStage ? ` at ${t.failedStage}` : ""}`}
+                {" · "}{(t.durationMs / 1000).toFixed(1)} s
+              </span>
+            </div>
+            <blockquote className="wrap-anywhere">{t.summary}</blockquote>
+            {t.edits.length > 0 && (
+              <ul className="repair-edits">
+                {t.edits.map((e, i) => (
+                  <li key={i}>
+                    <span className={`badge ${EDIT_STATUS[e.status] ?? "outline"}`}>{e.status.toLowerCase()}</span>{" "}
+                    <code className="wrap-anywhere">{e.file}</code>
+                    {e.linesChanged > 0 && <span className="subtle"> · {e.linesChanged} line{e.linesChanged === 1 ? "" : "s"}</span>}
+                    {e.reason && <div className="subtle">{e.reason}</div>}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </li>
+        ))}
+      </ol>
+      {repair.diff && (
+        <details className="excerpt" open={repaired}>
+          <summary>{repaired ? "Repair diff" : "Discarded repair diff"}</summary>
+          <pre className="diff">
+            {repair.diff.split("\n").map((line, i) => (
+              <span key={i} className={line.startsWith("+") && !line.startsWith("+++") ? "add" : line.startsWith("-") && !line.startsWith("---") ? "del" : line.startsWith("@@") ? "hunk" : undefined}>
+                {line}{"\n"}
+              </span>
+            ))}
+          </pre>
+        </details>
+      )}
+      {repaired && repair.originalErrors.length > 0 && (
+        <details className="excerpt">
+          <summary>Original build errors ({repair.originalErrors.length} lines)</summary>
+          <pre>{repair.originalErrors.join("\n")}</pre>
+        </details>
+      )}
+    </section>
   );
 }
 

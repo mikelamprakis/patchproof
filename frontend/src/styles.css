@@ -286,6 +286,22 @@ input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--primary)
 .excerpt summary { cursor: pointer; font-size: 14px; font-weight: 500; min-height: 32px; line-height: 32px; }
 .excerpt pre { margin: var(--space-2) 0 0; background: #0f172a; color: #e2e8f0; padding: var(--space-3); border-radius: var(--radius-sm); overflow-x: auto; font: 12.5px/1.5 var(--font-mono); white-space: pre; }
 
+/* Automated repair of a build the upgrade broke */
+.repair { border: 1px solid var(--border); border-left: 3px solid var(--primary); border-radius: var(--radius-sm); padding: var(--space-3) var(--space-4); font-size: 14px; display: flex; flex-direction: column; gap: var(--space-2); }
+.repair-head { display: flex; justify-content: space-between; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.repair h4 { margin: 0; font-size: 14px; gap: 6px; }
+.repair p { margin: 0; }
+.repair-note { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 14px; }
+.repair-attempts { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--space-3); }
+.repair-attempts > li { border-top: 1px solid var(--border); padding-top: var(--space-2); }
+.repair-attempts blockquote { margin: 4px 0 0; padding-left: var(--space-3); border-left: 2px solid var(--border-strong); color: var(--text-muted); }
+.repair-edits { margin: var(--space-2) 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
+.excerpt pre.diff .add { color: #86efac; }
+.excerpt pre.diff .del { color: #fca5a5; }
+.excerpt pre.diff .hunk { color: #93c5fd; }
+.inline-toggle { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; cursor: pointer; min-height: 24px; }
+.inline-toggle input { margin: 0; width: 14px; height: 14px; }
+
 .dl.compact { grid-template-columns: 130px 1fr; font-size: 14px; }
 .artifact { display: flex; flex-wrap: wrap; gap: 4px var(--space-3); }
 .artifact + .artifact { margin-top: 4px; }

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Bug, CircleNotch, FolderSimple, GitBranch, GithubLogo, Play, Plus, Wrench, ClockCounterClockwise, Copy } from "@phosphor-icons/react";
-import { api, type Repository } from "../api";
+import { api, type RepairStatus, type Repository } from "../api";
 import { ErrorAlert, SkeletonRows, StatusBadge, relativeTime, shortSha, useLoad } from "../components/ui";
 
 export function RepositoriesPage() {
@@ -13,6 +13,7 @@ export function RepositoriesPage() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [showRegister, setShowRegister] = useState(false);
   const [remediate, setRemediate] = useState(true);
+  const { data: repair } = useLoad(api.repairStatus, []);
 
   const scannable = (repos ?? []).filter((r) => r.enabled && r.snapshotId);
   const removed = (repos ?? []).filter((r) => r.removedAt);
@@ -123,7 +124,7 @@ export function RepositoriesPage() {
               </thead>
               <tbody>
                 {visible.map((r) => (
-                  <RepoRow key={r.id} repo={r} checked={selected.has(r.id)} onToggle={() => toggle(r.id)} onChanged={refresh} />
+                  <RepoRow key={r.id} repo={r} checked={selected.has(r.id)} onToggle={() => toggle(r.id)} onChanged={refresh} repair={repair} />
                 ))}
               </tbody>
             </table>
@@ -134,8 +135,8 @@ export function RepositoriesPage() {
   );
 }
 
-function RepoRow({ repo, checked, onToggle, onChanged }: {
-  repo: Repository; checked: boolean; onToggle: () => void; onChanged: () => void;
+function RepoRow({ repo, checked, onToggle, onChanged, repair }: {
+  repo: Repository; checked: boolean; onToggle: () => void; onChanged: () => void; repair: RepairStatus | null;
 }) {
   const canScan = repo.enabled && !!repo.snapshotId;
   return (
@@ -160,6 +161,7 @@ function RepoRow({ repo, checked, onToggle, onChanged }: {
               <FolderSimple aria-hidden /> {repo.effectiveProjectDir}/
             </span>
           )}
+          {!repo.removedAt && <AiRepairToggle repo={repo} repair={repair} onChanged={onChanged} />}
         </div>
       </td>
       <td>
@@ -194,6 +196,39 @@ function RepoRow({ repo, checked, onToggle, onChanged }: {
         )}
       </td>
     </tr>
+  );
+}
+
+/** Opt-in, per repository, to the bounded AI repair of builds an upgrade breaks. */
+function AiRepairToggle({ repo, repair, onChanged }: { repo: Repository; repair: RepairStatus | null; onChanged: () => void }) {
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (!repair) return null;
+  const unavailable = !repair.available && !repo.aiRepair;
+  const title = unavailable
+    ? "No repair provider is configured (patchproof.repair.provider)"
+    : `When the upgrade breaks compilation or tests, ${repair.provider ?? "the model"} may propose small source edits: at most `
+      + `${repair.maxAttempts} attempts, ${repair.timeLimitMinutes} min and ${repair.maxChangedLines} changed lines. `
+      + "PatchProof reruns the build; test or security changes keep the PR a draft.";
+  const change = async (enabled: boolean) => {
+    setSaving(true);
+    setError(null);
+    try {
+      await api.setAiRepair(repo.id, enabled);
+      onChanged();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <label className="inline-toggle" title={title}>
+      <input type="checkbox" checked={repo.aiRepair} disabled={saving || unavailable}
+        onChange={(e) => change(e.target.checked)} />
+      AI repair
+      {error && <span className="fail-fg"> · {error}</span>}
+    </label>
   );
 }
 

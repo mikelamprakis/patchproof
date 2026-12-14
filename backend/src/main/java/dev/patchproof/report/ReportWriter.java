@@ -139,6 +139,10 @@ public final class ReportWriter {
                 }
                 md.append("\n");
             }
+            if (r.repair() != null) {
+                md.append("\n**Automated repair:** ").append(repairStatus(r.repair())).append(". ")
+                        .append(text(r.repair().note())).append("\n");
+            }
             if (r.error() != null) md.append("\n**Error:** ").append(text(r.error())).append("\n");
         }
         return md.toString();
@@ -152,7 +156,7 @@ public final class ReportWriter {
         md.append("| Repository | Failure | Stage | Repairs attempted | Pull request |\n|---|---|---|---|---|\n");
         for (RepoResult r : failed) {
             md.append("| ").append(text(r.repository())).append(" | ").append(failureKind(r)).append(" | ")
-                    .append(code(failedStage(r))).append(" | none | ")
+                    .append(code(failedStage(r))).append(" | ").append(repairsCell(r)).append(" | ")
                     .append(r.prUrl() == null ? "—" : "[#" + r.prNumber() + "](" + r.prUrl() + ")" + (Boolean.TRUE.equals(r.prDraft()) ? " (draft)" : ""))
                     .append(" |\n");
         }
@@ -161,7 +165,15 @@ public final class ReportWriter {
             md.append("- Failure: ").append(failureKind(r)).append("\n");
             md.append("- Failed stage: ").append(code(failedStage(r))).append("\n");
             if (r.build() != null && r.build().note() != null) md.append("- ").append(text(r.build().note())).append("\n");
-            md.append("- Repairs attempted: none (automated compatibility repair is not enabled)\n");
+            if (r.repair() == null || r.repair().attempts().isEmpty()) {
+                md.append("- Repairs attempted: none (")
+                        .append(r.repair() == null ? "automated compatibility repair is not enabled for this repository"
+                                : text(r.repair().note()))
+                        .append(")\n");
+            } else {
+                md.append("- Repairs attempted: ").append(r.repair().attempts().size()).append(" (")
+                        .append(repairStatus(r.repair())).append(")\n");
+            }
             if (r.scanNote() != null) md.append("- Detection: ").append(text(r.scanNote())).append("\n");
             if (r.error() != null) md.append("- Error: ").append(text(r.error())).append("\n");
             if (r.verification() != null && !r.verification().introducedFindings().isEmpty()) {
@@ -176,8 +188,27 @@ public final class ReportWriter {
                 r.build().errorExcerpt().forEach(l -> md.append(l.replace("```", "'''")).append("\n"));
                 md.append("```\n");
             }
+            if (r.repair() != null && !r.repair().attempts().isEmpty()) {
+                md.append("\n### Automated repair\n\n")
+                        .append(dev.patchproof.remediation.PullRequestRenderer.repairSection(r.repair()));
+            }
         }
         return Optional.of(md.toString());
+    }
+
+    static String repairStatus(dev.patchproof.remediation.RemediationModel.Repair repair) {
+        return switch (repair.status()) {
+            case "REPAIRED" -> repair.needsReview().isEmpty() ? "repaired, build passes" : "repaired, needs review";
+            case "FAILED" -> "not repaired";
+            case "NO_EDITS" -> "no usable edit proposed";
+            case "UNAVAILABLE" -> "not available";
+            default -> "stopped with an error";
+        };
+    }
+
+    private static String repairsCell(RepoResult r) {
+        if (r.repair() == null || r.repair().attempts().isEmpty()) return "none";
+        return r.repair().attempts().size() + ", " + repairStatus(r.repair());
     }
 
     static String failureKind(RepoResult r) {

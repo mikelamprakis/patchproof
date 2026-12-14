@@ -1,0 +1,35 @@
+{
+  "_comment": "Recorded model answers for the PatchProof demo and tests (patchproof.repair.provider=recorded). Each scenario answers prompts containing whenPromptContains; attempts[n] holds the turns of attempt n+1. The repair loop applies these edits under the same policy and limits as a live model, then reruns the build.",
+  "scenarios": [
+    {
+      "name": "snakeyaml-2-constructor",
+      "whenPromptContains": "new Yaml(new Constructor(Rule.class))",
+      "attempts": [
+        [
+          {
+            "text": "SnakeYAML 2.0 removed Constructor(Class); the replacement takes LoaderOptions. Checking the file first.",
+            "calls": [
+              {"name": "read_file", "input": {"path": "orders-api/src/main/java/demo/orders/RoutingRules.java"}}
+            ]
+          },
+          {
+            "text": "Passing default LoaderOptions keeps the 1.x behaviour while using the 2.x constructor.",
+            "calls": [
+              {"name": "replace_in_file", "input": {
+                "path": "orders-api/src/main/java/demo/orders/RoutingRules.java",
+                "old_text": "import org.yaml.snakeyaml.Yaml;\n",
+                "new_text": "import org.yaml.snakeyaml.LoaderOptions;\nimport org.yaml.snakeyaml.Yaml;\n"}},
+              {"name": "replace_in_file", "input": {
+                "path": "orders-api/src/main/java/demo/orders/RoutingRules.java",
+                "old_text": "return new Yaml(new Constructor(Rule.class)).load(in);",
+                "new_text": "return new Yaml(new Constructor(Rule.class, new LoaderOptions())).load(in);"}}
+            ]
+          },
+          {
+            "text": "Replaced the removed SnakeYAML 1.x Constructor(Class) with Constructor(Class, LoaderOptions) and imported LoaderOptions. Default options keep the previous parsing behaviour."
+          }
+        ]
+      ]
+    }
+  ]
+}

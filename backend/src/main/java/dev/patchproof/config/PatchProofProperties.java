@@ -19,6 +19,7 @@ public record PatchProofProperties(
         @DefaultValue Registry registry,
         @DefaultValue Notifications notifications,
         @DefaultValue Triggers triggers,
+        @DefaultValue Repair repair,
         @DefaultValue Demo demo) {
 
     /** OSV API client. Point base-url at the demo mock to replay recorded fixtures. */
@@ -120,6 +121,24 @@ public record PatchProofProperties(
             @DefaultValue("30s") Duration tick,
             @DefaultValue("5") int minPollMinutes,
             @DefaultValue("30s") Duration changeDelay) {}
+
+    /**
+     * Bounded AI repair of a build that an upgrade broke. provider: none (off), anthropic (Claude; the key comes
+     * from api-key or ANTHROPIC_API_KEY), or recorded (replays demo/repair-fixtures, for the demo and tests).
+     * Repositories opt in individually. The model only proposes edits; PatchProof applies them within the limits
+     * below and reruns the original build itself.
+     */
+    public record Repair(
+            @DefaultValue("none") String provider,
+            @DefaultValue("claude-opus-5-5") String model,
+            @DefaultValue("high") String effort,
+            String apiKey,
+            @DefaultValue("3") int maxAttempts,
+            @DefaultValue("15m") Duration timeLimit,
+            @DefaultValue("12") int maxTurns,
+            @DefaultValue("60") int maxChangedLines,
+            @DefaultValue("100000") int maxFileBytes,
+            String recordedFile) {}
 
     public record Demo(@DefaultValue MockOsv mockOsv, @DefaultValue MockGitHub mockGithub) {}
 

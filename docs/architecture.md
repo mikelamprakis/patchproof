@@ -9,6 +9,7 @@
 | `advisory` | OSV client (querybatch + pagination + retries, vulns/{id}), advisory store, Maven range evaluation |
 | `scan` | Scan runs (one model for manual/scheduled/continuous), pipeline job, finding reconciler |
 | `trigger` | Scheduled and continuous triggers (`run_trigger`): settings and validation, `TriggerScheduler` (fires due triggers), repository-change signal |
+| `repair` | Bounded AI repair of a broken build: `BuildRepairer` (the loop), `RepairPolicy` (readable and editable paths), `RepairModel` with Claude (`AnthropicRepairModel`, Java SDK) and recorded answers (`RecordedRepairModel`) |
 | `jobs` | Durable PostgreSQL job queue with leases (`FOR UPDATE SKIP LOCKED`), retries, backoff |
 | `remediation` | Planner (fixed-version choice, registry check, blockers), POM editor, candidate verifier, Maven log analysis, `REMEDIATE` job, PR rendering |
 | `github` | GitHub App: JWT and installation tokens (`GitHubAppAuth`), app REST calls, `GITHUB_SYNC` job (installation and repository reconciliation), webhook endpoint with HMAC verification and delivery dedupe, Sign in with GitHub policy, status API, one-click app setup (`GitHubAppSetup`, manifest flow) and the effective app credentials (`GitHubAppCredentials`: configuration or stored by the setup) |
@@ -183,6 +184,39 @@ that are still open. Reports and emails add a "New since the last check" section
 
 An OSV outage leaves a run INCOMPLETE with findings kept, as in milestone 1. A quiet continuous check says so in
 its notice.
+
+## Build repair (milestone 4)
+
+When the candidate build fails at `compile`, `test-compile` or `test`, and the repository has `ai_repair` on, the
+`REMEDIATE` job enters `REPAIRING` before it publishes.
+
+```
+for attempt in 1..max-attempts (within time-limit):
+    prompt = upgrade summary + <build_errors> + <upgrade_diff> + <upstream_notes> + failing <file>s
+    loop up to max-turns:  model turn → tool calls → RepairPolicy + limits → apply → tool results
+    no edit applied → stop (NO_EDITS)
+    rerun the original build (same sandbox, same command)
+    passed → commit "Adapt code to the upgraded dependencies" → candidate = that commit (REPAIRED)
+    failed at another stage → stop
+failed → git checkout -- . (edits discarded) → FAILED, the PR holds the upgrade only
+```
+
+- **The model proposes, PatchProof decides.** The only tools are `read_file` and `replace_in_file`. The loop
+  validates every argument: the path must stay inside the project folder, the file must not be a credentials
+  file, and the old text must be exact and unique. It also enforces the edit size and the changed-line budget.
+  Refused and failed calls go back to the model as tool errors, and are recorded.
+- **Review.** Edits to test code, security-related code or application configuration are applied but listed in
+  `needsReview`. The PR then stays a draft, and the commit status explains why.
+- **Data.** The full record is stored in `remediation_attempt.repair` (JSONB):
+  - the original stage and errors;
+  - each attempt's explanation, edits and rebuild result;
+  - the diff, the commit and the changed files.
+  The PR body, both reports and the run page render it. The reported `build` is the passing rebuild when
+  repaired, otherwise the original failure.
+- **Claude.** `AnthropicRepairModel` is a manual tool-use loop on the official Java SDK. Assistant messages are
+  appended exactly as returned (thinking blocks included), and tool results go back in one user message. The
+  model is `claude-opus-5-5` at the configured effort, and the server-side refusal fallback is enabled.
+  `RecordedRepairModel` replays `demo/repair-fixtures/recorded.json` for the demo and tests.
 
 ## Security notes
 

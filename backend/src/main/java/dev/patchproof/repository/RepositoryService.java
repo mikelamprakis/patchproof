@@ -62,10 +62,13 @@ public class RepositoryService {
 
     /** Updates how PatchProof clones and builds the repository. Blank values fall back to the defaults. */
     @Transactional
-    public void updateSettings(long id, String cloneUrl, String buildCommand, String projectDir) {
+    /** aiRepair: null keeps the current setting. */
+    public void updateSettings(long id, String cloneUrl, String buildCommand, String projectDir, Boolean aiRepair) {
         int updated = jdbc.sql("""
-                        UPDATE repository SET clone_url = :clone, build_command = :build, project_dir = :dir
+                        UPDATE repository SET clone_url = :clone, build_command = :build, project_dir = :dir,
+                               ai_repair = COALESCE(:ai, ai_repair)
                         WHERE id = :id""")
+                .param("ai", aiRepair)
                 .param("clone", validCloneUrl(cloneUrl)).param("build", validBuildCommand(buildCommand))
                 .param("dir", dev.patchproof.inventory.MavenProjectLocator.validDir(projectDir))
                 .param("id", id).update();

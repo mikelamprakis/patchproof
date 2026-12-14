@@ -64,6 +64,15 @@ export type Repository = {
   inventoryCheckedAt: string | null;
   projectDir: string | null;
   effectiveProjectDir: string;
+  aiRepair: boolean;
+};
+
+export type RepairStatus = {
+  available: boolean;
+  provider: string | null;
+  maxAttempts: number;
+  timeLimitMinutes: number;
+  maxChangedLines: number;
 };
 
 export type GitHubInstallation = {
@@ -229,11 +238,35 @@ export type Build = {
   note: string | null;
 };
 
+export type RepairEdit = { tool: string; file: string; status: "APPLIED" | "REFUSED" | "FAILED"; reason: string | null; linesChanged: number };
+export type RepairAttempt = {
+  number: number;
+  durationMs: number;
+  summary: string;
+  stopReason: string;
+  edits: RepairEdit[];
+  buildStatus: Build["status"] | null;
+  failedStage: string | null;
+  errorExcerpt: string[];
+};
+export type Repair = {
+  status: "REPAIRED" | "FAILED" | "NO_EDITS" | "ERROR" | "UNAVAILABLE";
+  provider: string | null;
+  note: string;
+  originalStage: string | null;
+  originalErrors: string[];
+  attempts: RepairAttempt[];
+  diff: string | null;
+  commit: string | null;
+  changedFiles: string[];
+  needsReview: string[];
+};
+
 export type Attempt = {
   id: number;
   repositoryId: number;
   repository: string;
-  status: "PENDING" | "PLANNING" | "PATCHING" | "RESOLVING" | "BUILDING" | "PUBLISHING" | "DONE";
+  status: "PENDING" | "PLANNING" | "PATCHING" | "RESOLVING" | "BUILDING" | "REPAIRING" | "PUBLISHING" | "DONE";
   outcome: Outcome | null;
   baseCommit: string | null;
   branch: string | null;
@@ -241,6 +274,7 @@ export type Attempt = {
   plan: { changes: Change[]; blockers: Blocker[] } | null;
   verification: Verification | null;
   build: Build | null;
+  repair: Repair | null;
   error: string | null;
   attempts: number;
   createdAt: string;
@@ -320,6 +354,8 @@ export const api = {
   },
   logout: () => request<void>("POST", "/api/auth/logout"),
   repositories: () => request<Repository[]>("GET", "/api/repositories"),
+  setAiRepair: (id: number, enabled: boolean) => request<Repository>("PUT", `/api/repositories/${id}/ai-repair`, { enabled }),
+  repairStatus: () => request<RepairStatus>("GET", "/api/repair"),
   registerRepository: (r: { fullName: string; defaultBranch: string; cloneUrl?: string; buildCommand?: string }) =>
     request<{ repository: { id: number; fullName: string }; ingestToken: string }>("POST", "/api/repositories", r),
   findings: (params: { repositoryId?: string; status?: string }) => {

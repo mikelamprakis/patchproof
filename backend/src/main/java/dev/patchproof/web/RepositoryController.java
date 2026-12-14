@@ -23,11 +23,11 @@ public class RepositoryController {
     public record RegisterRequest(String fullName, String defaultBranch, String cloneUrl, String buildCommand) {}
 
     /** projectDir: the Maven project's folder ("" = root); null = detect it automatically. */
-    public record SettingsRequest(String cloneUrl, String buildCommand, String projectDir) {}
+    public record SettingsRequest(String cloneUrl, String buildCommand, String projectDir, Boolean aiRepair) {}
 
     private static final String LIST_SQL = """
             SELECT r.id, r.full_name, r.default_branch, r.enabled, r.clone_url, r.build_command, r.source, r.removed_at,
-                   r.inventory_status, r.inventory_note, r.inventory_checked_at,
+                   r.inventory_status, r.inventory_note, r.inventory_checked_at, r.ai_repair,
                    r.project_dir, COALESCE(r.project_dir, r.detected_project_dir, '') AS effective_project_dir,
                    s.id AS snapshot_id, s.commit_sha, s.ref, s.imported_at, s.module_count, s.package_count,
                    (SELECT count(*) FROM finding f WHERE f.repository_id = r.id AND f.status = 'OPEN') AS open_findings,
@@ -85,8 +85,19 @@ public class RepositoryController {
 
     @PutMapping("/{id}/settings")
     public Map<String, Object> updateSettings(@PathVariable long id, @RequestBody SettingsRequest request) {
-        repositories.updateSettings(id, request.cloneUrl(), request.buildCommand(), request.projectDir());
+        repositories.updateSettings(id, request.cloneUrl(), request.buildCommand(), request.projectDir(), request.aiRepair());
         sync.refreshNow(id);   // app repositories: re-inventory with the new settings (no-op for manual ones)
+        return get(id);
+    }
+
+    public record AiRepairRequest(boolean enabled) {}
+
+    /** Opts a repository in or out of the AI repair of broken builds. Unlike settings, no re-inventory. */
+    @PutMapping("/{id}/ai-repair")
+    public Map<String, Object> setAiRepair(@PathVariable long id, @RequestBody AiRepairRequest request) {
+        int updated = jdbc.sql("UPDATE repository SET ai_repair = :on WHERE id = :id")
+                .param("on", request.enabled()).param("id", id).update();
+        if (updated == 0) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         return get(id);
     }
 

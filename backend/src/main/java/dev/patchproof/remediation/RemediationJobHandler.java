@@ -11,7 +11,9 @@ import dev.patchproof.remediation.RemediationModel.Build;
 import dev.patchproof.remediation.RemediationModel.Evidence;
 import dev.patchproof.remediation.RemediationModel.FindingInfo;
 import dev.patchproof.remediation.RemediationModel.Plan;
+import dev.patchproof.remediation.RemediationModel.Repair;
 import dev.patchproof.remediation.RemediationModel.Verification;
+import dev.patchproof.repair.BuildRepairer;
 import dev.patchproof.scan.RunCoordinator;
 import dev.patchproof.scm.GitHubClient;
 import dev.patchproof.scm.GitHubTokenProvider;
@@ -47,7 +49,8 @@ public class RemediationJobHandler implements JobHandler {
 
     private record Attempt(long id, long runId, long repoId, long snapshotId, String status, String baseCommit) {}
 
-    private record RepoInfo(String fullName, String defaultBranch, String cloneUrl, String buildCommand, String projectDir) {}
+    private record RepoInfo(String fullName, String defaultBranch, String cloneUrl, String buildCommand, String projectDir,
+                            boolean aiRepair) {}
 
     private final JdbcClient jdbc;
     private final ObjectMapper json;
@@ -59,11 +62,13 @@ public class RemediationJobHandler implements JobHandler {
     private final GitHubTokenProvider tokens;
     private final RunCoordinator coordinator;
     private final PatchProofProperties props;
+    private final BuildRepairer repairer;
 
     public RemediationJobHandler(JdbcClient jdbc, ObjectMapper json, RemediationPlanner planner,
                                  CandidateVerifier verifier, BuildRunner builds, CommandRunner commands,
                                  GitHubClient github, GitHubTokenProvider tokens, RunCoordinator coordinator,
-                                 PatchProofProperties props) {
+                                 PatchProofProperties props, BuildRepairer repairer) {
+        this.repairer = repairer;
         this.jdbc = jdbc;
         this.json = json;
         this.planner = planner;
@@ -92,7 +97,7 @@ public class RemediationJobHandler implements JobHandler {
         Path logFile = dir.resolve("attempt.log");
         Files.createDirectories(dir);
         jdbc.sql("""
-                        UPDATE remediation_attempt SET status = 'PLANNING', attempts = attempts + 1, error = NULL,
+                        UPDATE remediation_attempt SET status = 'PLANNING', attempts = attempts + 1, error = NULL, repair = NULL,
                                started_at = COALESCE(started_at, now()), log_path = :log WHERE id = :id""")
                 .param("log", logFile.toString()).param("id", a.id()).update();
 
@@ -140,10 +145,35 @@ public class RemediationJobHandler implements JobHandler {
             save(a, "build", build);
             heartbeat.run();
 
+            Repair repair = null;
+            if (repo.aiRepair() && BuildRepairer.repairable(build)) {
+                if (!repairer.available()) {
+                    repair = new Repair("UNAVAILABLE", null, "AI repair is on for this repository, but no repair "
+                            + "provider is configured (patchproof.repair.provider).", build.failedStage(), build.errorExcerpt(), List.of(),
+                            null, null, List.of(), List.of());
+                } else {
+                    stage(a, "REPAIRING");
+                    var result = repairer.repair(new BuildRepairer.Context(workingCopy, project, git, a.baseCommit(), plan,
+                            build, () -> build(workingCopy, project, logFile, repo),
+                            props.remediation().commitAuthorName(), props.remediation().commitAuthorEmail(), heartbeat));
+                    repair = result.repair();
+                    build = result.build();
+                    if (result.commit() != null) {
+                        patchSha = result.commit();
+                        jdbc.sql("UPDATE remediation_attempt SET patch_commit = :sha WHERE id = :id")
+                                .param("sha", patchSha).param("id", a.id()).update();
+                    }
+                    save(a, "build", build);
+                }
+                save(a, "repair", repair);
+                heartbeat.run();
+            }
+
             stage(a, "PUBLISHING");
-            boolean ready = verification.passed() && build.passed();
+            boolean ready = verification.passed() && build.passed()
+                    && (repair == null || repair.needsReview().isEmpty());
             git.forcePush(cloneUrl, branch);
-            long prId = publish(a, repo, plan, verification, build, ready, patchSha, findings);
+            long prId = publish(a, repo, plan, verification, build, repair, ready, patchSha, findings);
             jdbc.sql("UPDATE remediation_attempt SET pull_request_id = :pr WHERE id = :id")
                     .param("pr", prId).param("id", a.id()).update();
             finish(a, ready ? "PR_READY" : "PR_DRAFT", plan, null);
@@ -177,9 +207,11 @@ public class RemediationJobHandler implements JobHandler {
         List<String> lines = Files.readAllLines(logFile);
         List<String> buildLines = lines.subList((int) Math.min(before, lines.size()), lines.size());
         var analysis = MavenLogAnalyzer.analyze(buildLines);
+        // Make paths project-relative. Maven may print the real path (e.g. /private/var/... for /var/... on macOS).
         String root = project.toString() + "/";
+        String realRoot = project.toRealPath().toString() + "/";
         List<String> excerpt = analysis.excerpt().stream()
-                .map(l -> l.replace(root, "").replace("/workspace/", "")).toList();
+                .map(l -> l.replace(realRoot, "").replace(root, "").replace("/workspace/", "")).toList();
         String status = result.timedOut() ? "TIMED_OUT" : result.ok() ? "PASSED" : "FAILED";
         String stage = result.ok() ? null : result.timedOut() ? "timeout" : analysis.failedStage() == null ? "build" : analysis.failedStage();
         String note = analysis.failedModule() == null ? null : "failed in module " + analysis.failedModule();
@@ -187,13 +219,13 @@ public class RemediationJobHandler implements JobHandler {
                 stage, result.duration().toMillis(), excerpt, result.ok() ? artifacts(workingCopy, project) : List.of(), note);
     }
 
-    private long publish(Attempt a, RepoInfo repo, Plan plan, Verification v, Build b, boolean ready, String patchSha,
-                         List<FindingInfo> findings) {
+    private long publish(Attempt a, RepoInfo repo, Plan plan, Verification v, Build b, Repair repair, boolean ready,
+                         String patchSha, List<FindingInfo> findings) {
         String branch = props.remediation().branch();
         String runUrl = props.publicUrl() + "/scans/" + a.runId();
         String title = PullRequestRenderer.title(plan);
         String body = PullRequestRenderer.body(new PullRequestRenderer.Input(repo.fullName(), a.runId(), runUrl,
-                a.baseCommit(), patchSha, plan, v, b, ready, findings));
+                a.baseCommit(), patchSha, plan, v, b, repair, ready, findings));
 
         // Reconcile first: a previous attempt may have created the PR before failing.
         var existing = github.findOpenByHead(repo.fullName(), branch);
@@ -206,8 +238,11 @@ public class RemediationJobHandler implements JobHandler {
         } else {
             pr = github.create(repo.fullName(), title, branch, repo.defaultBranch(), body, !ready);
         }
-        String description = ready ? "Upgrade verified: advisories cleared, build passed"
-                : "Not ready: " + String.join("; ", PullRequestRenderer.draftReasons(v, b));
+        String description = ready ? (repair != null && repair.repaired()
+                ? "Upgrade verified: advisories cleared, build passed after automated repair"
+                : "Upgrade verified: advisories cleared, build passed")
+                : "Not ready: " + String.join("; ", PullRequestRenderer.draftReasons(v, b, repair));
+        if (description.length() > 140) description = description.substring(0, 139) + "…";
         github.createStatus(repo.fullName(), patchSha, ready ? "success" : "failure", description, runUrl);
 
         return jdbc.sql("""
@@ -245,9 +280,9 @@ public class RemediationJobHandler implements JobHandler {
     private RepoInfo repo(long id) {
         return jdbc.sql("""
                         SELECT full_name, default_branch, clone_url, build_command,
-                               COALESCE(project_dir, detected_project_dir, '') FROM repository WHERE id = :id""")
+                               COALESCE(project_dir, detected_project_dir, ''), ai_repair FROM repository WHERE id = :id""")
                 .param("id", id).query((rs, n) -> new RepoInfo(rs.getString(1), rs.getString(2), rs.getString(3),
-                        rs.getString(4), rs.getString(5))).single();
+                        rs.getString(4), rs.getString(5), rs.getBoolean(6))).single();
     }
 
     /** Open findings with their latest dependency paths and the advisory facts the PR and reports cite. */

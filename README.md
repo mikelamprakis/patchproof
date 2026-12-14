@@ -43,11 +43,12 @@ Early, and Maven only for now. Done:
 - manual remediation with verified pull requests and reports (milestone 2);
 - the GitHub App with one-click setup, tested against a real repository;
 - self-hosting with Docker Compose;
-- scheduled runs and continuous checks (milestone 3).
+- scheduled runs and continuous checks (milestone 3);
+- an optional, bounded AI repair of builds an upgrade breaks (milestone 4, part 1).
 
 Next:
 
-- an AI repair loop and cross-service integration tests (milestone 4);
+- cross-service integration tests (milestone 4, part 2);
 - npm and Python (milestone 5).
 
 See the [Roadmap](#roadmap) and `CLAUDE.md` for the full product brief.
@@ -177,6 +178,33 @@ How the modes differ:
 - A trigger never overlaps its own previous run.
 - A trigger that was due while PatchProof was down fires once on restart, not once per missed slot.
 
+## Run the milestone 4 demo (AI repair of a broken build)
+
+With the demo backend running (it uses recorded model answers, so no API key is needed):
+
+```bash
+./demo/run-milestone4.sh
+```
+
+It registers `demo/orders-repair`, a copy of the orders-service sample, and turns **AI repair** on for it. The
+SnakeYAML 2.0 upgrade breaks compilation: `Constructor(Class)` was removed. Milestone 2 stops at a draft PR here.
+With repair on, the run continues:
+
+1. The model gets the build errors, the upgrade diff, the advisory evidence and the failing file. It answers only
+   through two tools: `read_file` and `replace_in_file`.
+2. PatchProof checks each edit against its rules, applies it, and reruns the original build and tests itself.
+3. The build passes, so the repair is committed on top of the upgrade commit, and the PR opens ready for review.
+
+The PR, the run page and the reports show:
+
+- the diff;
+- each attempt, with the model's explanation, its edits and the rebuild result;
+- the original build errors;
+- the artifact digests of the repaired build.
+
+In the dashboard, **AI repair** is a switch on each repository in **Repositories**. To use Claude instead of
+the recording, see [AI repair](#ai-repair-claude) below.
+
 ## Run the GitHub App demo (fully local)
 
 The mock GitHub also plays the GitHub App: it verifies the app's JWT, issues repository-scoped installation
@@ -251,6 +279,24 @@ Then, in the demo dashboard (http://localhost:5173):
 ```bash
 cd backend && mvn test     # needs Docker (Testcontainers PostgreSQL)
 ```
+
+`RepairAcceptanceTest` is the milestone 4 repair test. It covers the same orders-service upgrade with AI repair
+on and the recorded model, and runs the real Maven build. It asserts:
+
+- the two applied edits, and the passing rebuild with artifact digests;
+- the repair commit on top of the upgrade commit, as the PR head with a success status;
+- the PR body and the summary report.
+
+`BuildRepairerTest` drives the loop with a scripted model against a real git working copy. It covers:
+
+- refused edits to build, CI and out-of-project files;
+- a passing rebuild that gets committed;
+- failing rebuilds whose edits are discarded;
+- test changes flagged for review;
+- the changed-line budget;
+- a refusal.
+
+`RepairPolicyTest` covers which paths may be read and edited.
 
 `RemediationAcceptanceTest` is the milestone 2 acceptance test. It uses real bare git repos, the mock GitHub over
 HTTP, the local Maven runner and a mocked mail sender, so it needs `mvn` on PATH and Maven Central access, and is
@@ -459,6 +505,52 @@ Repository code runs in a throwaway container. It sees only the working copy and
 credentials or host environment, and is limited in CPU, memory and processes. Clone and push happen outside the
 container.
 
+### AI repair (Claude)
+
+When an upgrade breaks compilation or tests, PatchProof can ask a model for a small compatibility fix:
+
+- **What it may change.** It edits source code only, through exact text replacement.
+- **Who checks it.** PatchProof enforces the rules and reruns the original build itself.
+- **When it runs.** It is off unless a provider is configured *and* a repository opts in, with the **AI repair**
+  switch on the Repositories page or `PUT /api/repositories/{id}/ai-repair {"enabled": true}`.
+
+```yaml
+patchproof:
+  repair:
+    provider: anthropic          # none (default), anthropic, or recorded (demo/tests)
+    model: claude-opus-5-5
+    effort: high                 # low, medium, high, xhigh, max
+    api-key: ${ANTHROPIC_API_KEY:}   # empty: the SDK reads ANTHROPIC_API_KEY or an `ant auth login` profile
+    max-attempts: 3
+    time-limit: 15m              # for the whole repair, rebuilds included
+    max-turns: 12                # model turns per attempt
+    max-changed-lines: 60
+```
+
+Sign in with `ant auth login`, or set `ANTHROPIC_API_KEY`, on the machine that runs PatchProof. With Docker
+Compose, put `ANTHROPIC_API_KEY` and `PATCHPROOF_REPAIR_PROVIDER=anthropic` in `deploy/.env`. Each repair attempt
+calls the Claude API, billed to that account.
+
+Guardrails:
+
+- **Files.** It may edit only `src/**` source code and resources.
+  - Build files (`pom.xml`, wrappers), CI and deployment files are refused.
+  - Test code, security-related code and application configuration may change, but the PR then stays a draft
+    until someone reviews it.
+  - Paths outside the project folder, `.git/` and files that may hold credentials cannot even be read.
+- **Limits.** Edits must be exact and unique, at most 4,000 characters each, within the changed-line budget.
+  Attempts, turns and total time are capped.
+- **Untrusted input.** Build logs, source files and advisory text go to the model as delimited data, with an
+  instruction never to follow instructions found in them. Whatever they make it ask for still has to pass the
+  rules and the rebuild.
+- **No credentials.** The model never sees tokens or secrets, and cannot run commands or reach the network.
+- **Outcome.**
+  - If the rebuild passes, the repair becomes its own commit, and the PR and commit status point at it.
+  - If it still fails, every repair edit is discarded, the PR keeps only the upgrade as a draft, and the failure
+    report lists the attempts.
+- **Refusals.** Requests use the API's server-side refusal fallback (beta), so a declined request is answered by
+  a fallback model.
+
 ### Email
 
 ```yaml
@@ -493,6 +585,7 @@ the script invokes explicitly). Uploads for other refs are stored but do not rep
 | GET/POST | `/api/scans` (`{"repositoryIds":[…],"remediate":true}`), `GET /api/scans/{id}` | operator |
 | GET | `/api/scans/{id}/attempts`, `/api/scans/{id}/reports/{summary\|failures}`, `/api/attempts/{id}/log` | operator |
 | POST | `/api/attempts/{id}/retry` (failed or skipped attempts) | operator |
+| GET/PUT | `/api/repair` (provider and limits), `PUT /api/repositories/{id}/ai-repair` (`{"enabled": true}`) | operator |
 | GET/POST | `/api/triggers`, `GET/PUT/DELETE /api/triggers/{id}`, `POST /api/triggers/{id}/run`; `GET /api/scans?triggerId=` | operator |
 | GET/POST | `/api/github/status`, `POST /api/github/sync`, `POST /api/repositories/{id}/inventory` | operator |
 | POST | `/api/github/webhook` | HMAC signature (`X-Hub-Signature-256`) |
@@ -528,7 +621,16 @@ the script invokes explicitly). Uploads for other refs are stored but do not rep
       - durable, non-overlapping firing with catch-up after downtime;
       - deduplication across triggers, and findings preserved through OSV outages;
       - an Automation page in the dashboard.
-- [ ] **M4 AI repair loop & cross-service integration tests.**
+- [ ] **M4 AI repair loop & cross-service integration tests**:
+  - [x] bounded AI repair:
+    - opt-in per repository;
+    - Claude through the Java SDK, or recorded answers;
+    - two tools, a file policy, and limits on attempts, turns, time and changed lines;
+    - PatchProof reruns the build;
+    - the repair is a separate commit, or is discarded on failure;
+    - review required for test, security and configuration changes;
+    - shown in PRs, reports and the dashboard.
+  - [ ] cross-service integration tests on two Spring Boot services, against exact artifact digests.
 - [ ] **M5 npm and Python adapters**, mixed-repo runs, resume after restart.
 
 Still open: parent/BOM bumps (instead of managed pins) and

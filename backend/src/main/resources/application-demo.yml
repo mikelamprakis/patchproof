@@ -20,6 +20,11 @@ patchproof:
     recipients: [ops@patchproof.local, security-lead@patchproof.local]
   osv:
     base-url: http://localhost:${server.port}/mock-osv
+  repair:
+    # The demo replays recorded model answers, so it needs no API key. Set PATCHPROOF_REPAIR_PROVIDER=anthropic
+    # (and ANTHROPIC_API_KEY) to use Claude instead. Repositories still opt in one by one.
+    provider: ${PATCHPROOF_REPAIR_PROVIDER:recorded}
+    recorded-file: ${PATCHPROOF_REPAIR_FIXTURE:../demo/repair-fixtures/recorded.json}
   demo:
     mock-osv:
       enabled: true
