@@ -39,7 +39,7 @@ class GitHubAppAuthTest {
     void appJwtIsRs256SignedAndShortLived() throws Exception {
         String pem = "-----BEGIN PRIVATE KEY-----\n" + Base64.getMimeEncoder().encodeToString(pair.getPrivate().getEncoded())
                 + "\n-----END PRIVATE KEY-----";
-        var props = new dev.patchproof.config.PatchProofProperties(null, null, null, null, null, null, null,
+        var props = new dev.patchproof.config.PatchProofProperties(null, null, null, null, null, null, null, null,
                 new dev.patchproof.config.PatchProofProperties.GitHub("https://api.github.com", "https://github.com", null, false,
                         new dev.patchproof.config.PatchProofProperties.App("12345", "pp", null, pem, null, null, null,
                                 java.time.Duration.ofMinutes(15), true)), null, null, null);

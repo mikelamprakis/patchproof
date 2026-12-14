@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { ArrowsClockwise, ArrowSquareOut, CheckCircle, Circle, GithubLogo, Plugs } from "@phosphor-icons/react";
 import { api, type GitHubStatus } from "../api";
@@ -13,6 +13,15 @@ export function GitHubPage() {
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [queued, setQueued] = useState(false);
+  const syncedAfterInstall = useRef(false);
+
+  // Back from installing on GitHub: sync right away rather than waiting for a webhook (off on a laptop) or the timer.
+  useEffect(() => {
+    if (justInstalled && data?.appConfigured && !syncedAfterInstall.current) {
+      syncedAfterInstall.current = true;
+      api.githubSync().then(() => window.setTimeout(refresh, 1500)).catch(() => undefined);
+    }
+  }, [justInstalled, data?.appConfigured, refresh]);
 
   const syncNow = async () => {
     setSyncing(true);
@@ -158,8 +167,11 @@ export function GitHubPage() {
 function Setup({ status }: { status: GitHubStatus }) {
   const [copied, setCopied] = useState(false);
   const items = [
-    { ok: status.appConfigured, label: "App credentials", detail: status.appConfigured ? `App ID ${status.appId}` : "Set the app ID and private key" },
-    { ok: status.webhooksConfigured, label: "Webhook secret", detail: status.webhooksConfigured ? "Deliveries are verified" : "Set the webhook secret" },
+    { ok: status.appConfigured, label: "App credentials", detail: status.appConfigured
+        ? `App ID ${status.appId}, ${status.source === "setup" ? "created by the one-click setup" : "from the configuration file"}`
+        : "Set the app ID and private key" },
+    { ok: status.webhooksConfigured, label: "Webhook secret", detail: status.webhooksConfigured ? "Deliveries are verified"
+        : `Off: PatchProof checks GitHub every ${humanDuration(status.syncInterval)} instead` },
     { ok: status.signInConfigured, label: "Sign in with GitHub", detail: status.signInConfigured ? "Operators can sign in with GitHub" : "Optional: set the OAuth client ID and secret" },
   ];
   const copy = async () => {
@@ -167,11 +179,27 @@ function Setup({ status }: { status: GitHubStatus }) {
     setCopied(true);
     window.setTimeout(() => setCopied(false), 2000);
   };
+  if (!status.appConfigured) {
+    return (
+      <section className="card" aria-labelledby="setup">
+        <div className="card-head">
+          <h2 id="setup">Setup</h2>
+        </div>
+        <div className="empty">
+          <GithubLogo size={32} aria-hidden />
+          <p>PatchProof has no GitHub App yet. Create one in one click: GitHub hands its keys straight back.</p>
+          <a className="btn btn-primary" href="/setup">Connect to GitHub</a>
+        </div>
+      </section>
+    );
+  }
   return (
     <section className="card" aria-labelledby="setup">
       <div className="card-head">
         <h2 id="setup">Setup</h2>
-        {status.slug && <span className="subtle">{status.slug}</span>}
+        {status.slug && (status.appUrl
+          ? <a className="subtle" href={status.appUrl}>{status.appName ?? status.slug}</a>
+          : <span className="subtle">{status.appName ?? status.slug}</span>)}
       </div>
       <div className="card-body" style={{ display: "grid", gap: 16 }}>
         <ul className="checklist">

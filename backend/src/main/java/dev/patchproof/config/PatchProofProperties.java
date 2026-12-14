@@ -9,6 +9,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 public record PatchProofProperties(
         @DefaultValue("http://localhost:5173") String publicUrl,
         @DefaultValue("../.work") String workDir,
+        String dataDir,                    // credentials the one-click setup stores (application.yml: ~/.patchproof)
         @DefaultValue Osv osv,
         @DefaultValue Jobs jobs,
         @DefaultValue Security security,
@@ -63,7 +64,10 @@ public record PatchProofProperties(
             @DefaultValue("maven:3.9-eclipse-temurin-21") String image,
             @DefaultValue("patchproof-maven-cache") String cacheVolume,
             @DefaultValue("2") String cpus,
-            @DefaultValue("3g") String memory) {}
+            @DefaultValue("3g") String memory,
+            // When PatchProof itself runs in a container, the working copies live in this named volume (mounted
+            // at work-dir). Build containers then get just their working copy's folder of it, not a host path.
+            String workVolume) {}
 
     /** GitHub REST/GraphQL endpoints. The demo points them at the in-app mock. */
     public record GitHub(
@@ -94,8 +98,9 @@ public record PatchProofProperties(
                     && ((privateKeyPath != null && !privateKeyPath.isBlank()) || (privateKey != null && !privateKey.isBlank()));
         }
 
+        /** The OAuth client belongs to the app: without an app there is no GitHub sign-in. */
         public boolean signInConfigured() {
-            return clientId != null && !clientId.isBlank() && clientSecret != null && !clientSecret.isBlank();
+            return configured() && clientId != null && !clientId.isBlank() && clientSecret != null && !clientSecret.isBlank();
         }
     }
 

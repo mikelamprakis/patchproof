@@ -25,6 +25,9 @@ management:
       enabled: false   # email goes through the durable outbox; an SMTP outage must not mark the app unhealthy
 
 patchproof:
+  # Where the one-click GitHub App setup keeps the app's credentials (github-app/, owner-only files).
+  # In Docker, mount a volume here.
+  data-dir: ${PATCHPROOF_DATA_DIR:${user.home}/.patchproof}
   osv:
     base-url: ${PATCHPROOF_OSV_URL:https://api.osv.dev}
   jobs:

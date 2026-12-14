@@ -62,6 +62,21 @@ public class MockGitHubServer {
         public List<Installation> installations = new ArrayList<>();
         public long nextRepoId = 5001;
         public Map<String, Long> repoIds = new LinkedHashMap<>();
+        public CreatedApp createdApp;   // the app made through the manifest flow (one-click setup), if any
+    }
+
+    /** A GitHub App created from a manifest. GitHub keeps only the public half of its key. */
+    public static final class CreatedApp {
+        public String id;
+        public String slug;
+        public String name;
+        public String owner;
+        public String ownerType;
+        public String clientId;
+        public String clientSecret;
+        public String webhookSecret;
+        public String publicKey;        // X.509, base64
+        public String createdAt;
     }
 
     /** A GitHub App installation on one account (owner directory under the git root). */

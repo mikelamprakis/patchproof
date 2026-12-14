@@ -8,7 +8,7 @@ export function LoginPage({ onSignedIn }: { onSignedIn: (username: string) => vo
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(() => signInMessage());
-  const [providers, setProviders] = useState({ password: true, github: false });
+  const [providers, setProviders] = useState({ password: true, github: false, setup: false });
 
   useEffect(() => {
     api.providers().then(setProviders).catch(() => undefined);
@@ -42,6 +42,14 @@ export function LoginPage({ onSignedIn }: { onSignedIn: (username: string) => vo
           Sign in to review dependency findings and scan runs.
         </p>
         {error && <ErrorAlert message={error} />}
+        {providers.setup && (
+          <div className="alert info">
+            <GithubLogo size={20} weight="fill" aria-hidden />
+            <div>
+              PatchProof isn't connected to GitHub yet. <a href="/setup">Connect it in one click</a>
+            </div>
+          </div>
+        )}
         {providers.github && (
           <>
             {/* A full-page navigation: the OAuth dance runs through GitHub and comes back signed in. */}

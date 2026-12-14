@@ -1,6 +1,6 @@
 import { Component, StrictMode, useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { BrowserRouter, Route, Routes } from "react-router-dom";
+import { BrowserRouter, Route, Routes, useLocation } from "react-router-dom";
 import "./styles.css";
 import { api } from "./api";
 import { Layout } from "./components/Layout";
@@ -12,15 +12,19 @@ import { ScansPage } from "./pages/ScansPage";
 import { ScanDetailPage } from "./pages/ScanDetailPage";
 import { ReportPage } from "./pages/ReportPage";
 import { GitHubPage } from "./pages/GitHubPage";
+import { SetupPage } from "./pages/SetupPage";
 
 function App() {
   const [user, setUser] = useState<string | null | undefined>(undefined);
+  const { pathname } = useLocation();
 
   useEffect(() => {
     api.me().then((me) => setUser(me.username)).catch(() => setUser(null));
   }, []);
 
   if (user === undefined) return null;
+  // The setup runs before anyone can sign in, so it is reachable signed out.
+  if (pathname === "/setup") return <SetupPage signedIn={user !== null} />;
   if (user === null) return <LoginPage onSignedIn={setUser} />;
 
   const signOut = async () => {

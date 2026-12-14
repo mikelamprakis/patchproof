@@ -42,20 +42,25 @@ public class GitHubAppAuth {
 
     private record Cached(String token, Instant expiresAt) {}
 
-    private final PatchProofProperties.App app;
+    private final GitHubAppCredentials credentials;
     private final RestClient http;
     private final ObjectMapper json;
     private final Clock clock;
     private final Map<String, Cached> cache = new ConcurrentHashMap<>();
     private volatile PrivateKey key;
+    private volatile PatchProofProperties.App keyFor;   // the app settings the key and cached tokens belong to
 
     @org.springframework.beans.factory.annotation.Autowired
-    public GitHubAppAuth(PatchProofProperties props, ObjectMapper json) {
-        this(props, json, Clock.systemUTC());
+    public GitHubAppAuth(PatchProofProperties props, GitHubAppCredentials credentials, ObjectMapper json) {
+        this(props, credentials, json, Clock.systemUTC());
     }
 
-    GitHubAppAuth(PatchProofProperties props, ObjectMapper json, Clock clock) {
-        this.app = props.github().app();
+    GitHubAppAuth(PatchProofProperties props, ObjectMapper json) {
+        this(props, new GitHubAppCredentials(props, json), json, Clock.systemUTC());
+    }
+
+    GitHubAppAuth(PatchProofProperties props, GitHubAppCredentials credentials, ObjectMapper json, Clock clock) {
+        this.credentials = credentials;
         this.json = json;
         this.clock = clock;
         this.http = RestClient.builder().baseUrl(props.github().apiUrl())
@@ -65,21 +70,22 @@ public class GitHubAppAuth {
     }
 
     public boolean configured() {
-        return app.configured();
+        return credentials.configured();
     }
 
     /** A JWT identifying the app itself, for /app endpoints. */
     public String appJwt() {
+        PrivateKey signingKey = privateKey();
         Instant now = clock.instant();
         Map<String, Object> claims = new LinkedHashMap<>();
         claims.put("iat", now.minusSeconds(60).getEpochSecond());   // tolerate clock drift
         claims.put("exp", now.plus(Duration.ofMinutes(9)).getEpochSecond());
-        claims.put("iss", app.id());
+        claims.put("iss", keyFor.id());
         String header = b64(json.writeValueAsBytes(Map.of("alg", "RS256", "typ", "JWT")));
         String payload = b64(json.writeValueAsBytes(claims));
         try {
             Signature signer = Signature.getInstance("SHA256withRSA");
-            signer.initSign(privateKey());
+            signer.initSign(signingKey);
             signer.update((header + "." + payload).getBytes(StandardCharsets.US_ASCII));
             return header + "." + payload + "." + b64(signer.sign());
         } catch (GeneralSecurityException e) {
@@ -123,18 +129,24 @@ public class GitHubAppAuth {
         return fresh.token();
     }
 
+    /** The app's key, reloaded (and cached tokens dropped) when the app settings change, e.g. after the setup. */
     PrivateKey privateKey() {
+        PatchProofProperties.App app = credentials.app();
         PrivateKey k = key;
-        if (k == null) {
+        if (k == null || keyFor != app) {
             synchronized (this) {
-                if (key == null) key = loadKey(pem());
+                if (key == null || keyFor != app) {
+                    cache.clear();
+                    key = loadKey(pem(app));
+                    keyFor = app;
+                }
                 k = key;
             }
         }
         return k;
     }
 
-    private String pem() {
+    private static String pem(PatchProofProperties.App app) {
         if (app.privateKey() != null && !app.privateKey().isBlank()) return app.privateKey();
         try {
             return Files.readString(Path.of(app.privateKeyPath()));

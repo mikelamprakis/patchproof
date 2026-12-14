@@ -103,6 +103,7 @@ class RemediationAcceptanceTest {
         registry.add("patchproof.runner.mode", () -> "local");
         registry.add("patchproof.jobs.worker-enabled", () -> "false");
         registry.add("patchproof.github.app.id", () -> "");   // no GitHub App sync in this test
+        registry.add("patchproof.data-dir", () -> System.getProperty("java.io.tmpdir") + "/patchproof-test-no-data");
         registry.add("patchproof.jobs.retry-base-delay", () -> "0s");
     }
 

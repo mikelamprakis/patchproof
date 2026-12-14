@@ -10,6 +10,18 @@ status on the exact candidate SHA, record blockers when no fixed release exists,
 report, and email operators. Milestone 2 runs against a mock GitHub and local bare git repositories. The real
 GitHub App (installation tokens, webhooks) is still to come (see [Roadmap](#roadmap)).
 
+## Self-host it
+
+```bash
+cp deploy/.env.example deploy/.env      # set POSTGRES_PASSWORD
+docker compose -f deploy/compose.yaml up -d --build
+docker compose -f deploy/compose.yaml logs patchproof | grep -A1 "setup code"
+```
+
+Then open http://localhost:8080/setup and connect GitHub in one click. Only Docker is needed. Read
+[docs/self-hosting.md](docs/self-hosting.md) for volumes, backups, the Docker socket, TLS and email.
+The sections below are for developing PatchProof and running its demos.
+
 ## Layout
 
 | Path | What |
@@ -20,6 +32,8 @@ GitHub App (installation tokens, webhooks) is still to come (see [Roadmap](#road
 | `demo/osv-fixtures/{day1,day2}/` | Real OSV records, recorded from api.osv.dev, replayed by the demo |
 | `demo/ci/` | CI upload script and a GitHub Actions workflow example |
 | `demo/run-milestone1.sh`, `demo/run-milestone2.sh` | Scripted demos |
+| `Dockerfile`, `deploy/` | The self-hosting image (dashboard bundled into the jar) and its Compose file |
+| `docs/self-hosting.md` | Running it on your own machine or server |
 | `docs/architecture.md` | Design notes: data model, scan pipeline, finding classification |
 
 ## Run the demo
@@ -110,7 +124,40 @@ Maven tree in the sandbox, with no CI upload. `acme/web-frontend` is npm, so it 
 The script then pushes a commit to `acme/billing-service`. The push webhook refreshes that repository at the new
 commit.
 
-To connect a real GitHub App instead, copy `backend/application-live.example.yml` to
+### Try the one-click setup (even when you are already connected)
+
+`demo/run-setup.sh` starts a second, throwaway PatchProof that is not connected to GitHub, on its own ports
+(backend 8086, dashboard 5174). Your normal PatchProof, its database and `~/.patchproof` are not touched.
+
+```bash
+docker compose up -d db mailpit
+demo/run-setup.sh --reset          # mock GitHub: fake acme/billing-service only, nothing reaches github.com
+demo/run-setup.sh --real --reset   # real github.com: creates a real private app and lists your real repositories
+```
+
+The script prints the URL and the setup code; Ctrl-C stops both servers. Open the URL in a **private window**:
+both PatchProofs run on `localhost` and would otherwise share the sign-in cookie. Then follow the printed steps:
+
+1. Paste the code and create the app.
+2. Sign in with GitHub. The first account to sign in becomes the operator.
+3. Install the app on your repositories.
+
+| | mock (default) | `--real` |
+|---|---|---|
+| GitHub | the mock inside PatchProof | github.com (sign in to it in the private window) |
+| Repositories | `acme/billing-service` | yours, the ones you pick at install |
+| Database / credentials | `patchproof_setup` / `.work/setup-demo` | `patchproof_setup_real` / `.work/setup-real` |
+| Afterwards | nothing to undo | delete the test app on GitHub (`--clean` prints the link) |
+
+In `--real` mode, leave webhooks off (GitHub cannot reach `localhost`). Avoid **Run now** with remediation unless
+you want real pull requests. Other options:
+
+- `--reset`: start over with a new app and code.
+- `--stop`: stop servers left running.
+- `--clean`: remove what the script created for that mode. It never stops a run of the other mode.
+- `BACKEND_PORT=… UI_PORT=…`: use other ports.
+
+To connect a real GitHub App instead, use the one-click setup below, or copy `backend/application-live.example.yml` to
 `backend/config/application-live.yml` (git-ignored), fill it in, and start with
 `-Dspring-boot.run.profiles=live`. It uses its own database, `patchproof_live`
 (`docker compose exec db psql -U patchproof -c "CREATE DATABASE patchproof_live"`).
@@ -205,7 +252,40 @@ patchproof:
 
 The dashboard uses a session cookie with SPA-style CSRF (`XSRF-TOKEN` cookie → `X-XSRF-TOKEN` header).
 
-### GitHub App (recommended)
+### GitHub App: one-click setup (recommended)
+
+PatchProof creates its own GitHub App through GitHub's
+[manifest flow](https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-from-a-manifest).
+There are no forms to fill in on GitHub and no key file to download.
+
+1. Set `patchproof.public-url` to the address you open PatchProof at, and start it with no app configured.
+   The log prints a **setup code**, which changes on every restart:
+
+   ```
+   PatchProof is not connected to GitHub yet. Open https://patchproof.example.com/setup and enter the setup code
+       3f9c…
+   ```
+
+2. Open `/setup` (the sign-in page links to it). Enter the code, pick an app name (unique on GitHub), and choose
+   your personal account or an organization you administer. Tick **webhooks** only if GitHub can reach
+   `public-url`. On `localhost`, leave it off: PatchProof then checks GitHub every `sync-interval`.
+3. Click **Create the app on GitHub**, then **Create GitHub App** on GitHub. GitHub sends you back, and PatchProof
+   exchanges the one-hour code for the app's ID, private key, OAuth client and webhook secret. They are stored in
+   `<data-dir>/github-app/` as `app.json` and `private-key.pem`, readable by the owner only. `data-dir` defaults
+   to `~/.patchproof` (`PATCHPROOF_DATA_DIR`; in Docker, mount a volume). They take effect at once, with no
+   restart.
+4. **Sign in with GitHub.** The personal account that owns the app is an operator. So is the first GitHub
+   account that signs in from the browser that ran the setup, which is how an organization's admin gets in.
+   Anyone else needs `patchproof.security.github-logins`.
+5. **Choose repositories on GitHub.** GitHub brings you back to the GitHub page, and PatchProof syncs the
+   selected repositories straight away.
+
+The app is private, with the four permissions listed below. The setup works only while no app is configured.
+To start over, delete `<data-dir>/github-app/` and the app in GitHub's settings. An app in the configuration
+file (below) always takes precedence. To turn webhooks on later, enable the webhook in the app's GitHub settings
+and set the same secret in `patchproof.github.app.webhook-secret`, which overrides the stored one.
+
+### GitHub App: manual setup (alternative)
 
 1. **Create the app.** In GitHub, go to *Settings → Developer settings → GitHub Apps → New GitHub App*. For an
    organization, use *Organization settings → Developer settings*.
@@ -342,6 +422,8 @@ the script invokes explicitly). Uploads for other refs are stored but do not rep
 | POST | `/api/attempts/{id}/retry` (failed or skipped attempts) | operator |
 | GET/POST | `/api/github/status`, `POST /api/github/sync`, `POST /api/repositories/{id}/inventory` | operator |
 | POST | `/api/github/webhook` | HMAC signature (`X-Hub-Signature-256`) |
+| GET/POST | `/api/github/setup`, `POST /api/github/setup/manifest` (one-click setup, only while no app is configured) | setup code from the log, or operator |
+| GET | `/api/github/setup/callback` (GitHub's redirect after creating the app) | state bound to the setup's session |
 | GET | `/oauth2/authorization/github` (Sign in with GitHub), `/login/oauth2/code/github` (callback) | — |
 | POST/GET | `/api/auth/login`, `/api/auth/logout`, `/api/auth/me`, `/api/auth/csrf`, `/api/auth/providers` | — |
 
@@ -357,7 +439,13 @@ the script invokes explicitly). Uploads for other refs are stored but do not rep
 - [x] **GitHub App**: app JWT and repository-scoped installation tokens, signed webhooks with delivery dedupe,
       installation and repository sync with reconciliation, automatic sandboxed inventory on default-branch
       pushes, Sign in with GitHub, dashboard GitHub page, mock app for demo and tests.
-- [ ] **Live GitHub run** against a real test repository and app.
+- [x] **Live GitHub run** against a real repository and app (Maven project in a subfolder, verified PR).
+- [ ] **Self-hosting track** (alongside the milestones):
+  - [x] one-click GitHub App setup (manifest flow, setup code, owner-only credential storage, claim on first sign-in);
+  - [x] production Docker Compose: one image (dashboard bundled), PostgreSQL, data and work volumes, builds in
+        sibling containers that mount only their working copy (`docs/self-hosting.md`);
+  - [ ] license, quickstart, contributing and security policy;
+  - [ ] optional: run as a scheduled GitHub Action, with no server.
 - [ ] **M3 Scheduled & continuous** triggers, advisory polling, cross-trigger dedup.
 - [ ] **M4 AI repair loop & cross-service integration tests.**
 - [ ] **M5 npm and Python adapters**, mixed-repo runs, resume after restart.

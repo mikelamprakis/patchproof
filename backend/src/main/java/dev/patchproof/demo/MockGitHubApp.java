@@ -4,6 +4,7 @@ import static dev.patchproof.demo.MockGitHubServer.esc;
 import static dev.patchproof.demo.MockGitHubServer.page;
 
 import dev.patchproof.config.PatchProofProperties;
+import dev.patchproof.demo.MockGitHubServer.CreatedApp;
 import dev.patchproof.demo.MockGitHubServer.Installation;
 import dev.patchproof.demo.MockGitHubServer.Issued;
 import dev.patchproof.demo.MockGitHubServer.State;
@@ -16,10 +17,13 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.security.KeyFactory;
+import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.PublicKey;
 import java.security.SecureRandom;
 import java.security.Signature;
+import java.security.spec.X509EncodedKeySpec;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -68,19 +72,28 @@ public class MockGitHubApp {
 
     private record Code(String login, String redirectUri, Instant expiresAt) {}
 
+    /** The app the mock plays: the configured demo app, or else the one created through the manifest flow. */
+    private record Identity(String id, String slug, String clientId, String clientSecret, String webhookSecret,
+                            String publicKey) {
+        boolean signInConfigured() {
+            return clientId != null && !clientId.isBlank() && clientSecret != null && !clientSecret.isBlank();
+        }
+    }
+
+    private record Conversion(Map<String, Object> body, Instant expiresAt) {}
+
     private final MockGitHubServer server;
     private final PatchProofProperties props;
-    private final PatchProofProperties.App app;
     private final ObjectMapper json;
     private final Environment env;
     private final RestClient http = RestClient.create();
     private final Map<String, Code> codes = new ConcurrentHashMap<>();
     private final Map<String, String> userTokens = new ConcurrentHashMap<>();
+    private final Map<String, Conversion> conversions = new ConcurrentHashMap<>();
 
     public MockGitHubApp(MockGitHubServer server, PatchProofProperties props, ObjectMapper json, Environment env) {
         this.server = server;
         this.props = props;
-        this.app = props.github().app();
         this.json = json;
         this.env = env;
         ensureDemoKey();
@@ -199,7 +212,9 @@ public class MockGitHubApp {
 
     @PostMapping(value = "/login/oauth/access_token", produces = MediaType.APPLICATION_JSON_VALUE)
     public Map<String, Object> exchange(@RequestParam MultiValueMap<String, String> form) {
-        if (!app.clientId().equals(form.getFirst("client_id")) || !app.clientSecret().equals(form.getFirst("client_secret"))) {
+        Identity app = app();
+        if (app == null || !app.signInConfigured() || !app.clientId().equals(form.getFirst("client_id"))
+                || !app.clientSecret().equals(form.getFirst("client_secret"))) {
             return Map.of("error", "incorrect_client_credentials");
         }
         Code code = form.getFirst("code") == null ? null : codes.remove(form.getFirst("code"));
@@ -231,7 +246,7 @@ public class MockGitHubApp {
 
     @GetMapping(value = "/apps/{slug}/installations/new", produces = MediaType.TEXT_HTML_VALUE)
     public ResponseEntity<String> installPage(@PathVariable String slug) {
-        checkSlug(slug);
+        Identity app = checkSlug(slug);
         StringBuilder h = new StringBuilder("<h1>Install " + esc(app.slug()) + "</h1><p class=muted>Mock GitHub. "
                 + "Choose the account and the repositories PatchProof may access. Accounts are the owner folders in "
                 + "<code>" + esc(server.gitRoot().toString()) + "</code>.</p>");
@@ -250,6 +265,8 @@ public class MockGitHubApp {
     @GetMapping(value = {"/settings/installations/{id}", "/organizations/{org}/settings/installations/{id}"},
             produces = MediaType.TEXT_HTML_VALUE)
     public ResponseEntity<String> configurePage(@PathVariable long id) {
+        Identity app = app();
+        if (app == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         synchronized (server) {
             Installation inst = find(server.load(), id);
             String h = "<h1>" + esc(app.slug()) + " on " + esc(inst.account) + "</h1><p class=muted>Mock GitHub "
@@ -351,9 +368,120 @@ public class MockGitHubApp {
         return Map.of("delivered", status, "after", after);
     }
 
+    // --- creating an app from a manifest (one-click setup) ----------------------------------------------------------
+
+    /** github.com/settings/apps/new: the page a manifest is posted to. Shows what will be created and asks to confirm. */
+    @PostMapping(value = {"/settings/apps/new", "/organizations/{org}/settings/apps/new"},
+            consumes = MediaType.APPLICATION_FORM_URLENCODED_VALUE, produces = MediaType.TEXT_HTML_VALUE)
+    public ResponseEntity<String> newAppPage(@PathVariable(required = false) String org,
+                                             @RequestParam(defaultValue = "") String state,
+                                             @RequestParam MultiValueMap<String, String> form) {
+        JsonNode manifest = manifest(form.getFirst("manifest"));
+        StringBuilder perms = new StringBuilder();
+        manifest.path("default_permissions").properties().forEach(e ->
+                perms.append("<li>").append(esc(e.getKey())).append(": ").append(esc(e.getValue().asString())).append("</li>"));
+        boolean hook = manifest.path("hook_attributes").path("active").asBoolean(false);
+        String body = "<h1>Create GitHub App" + (org == null ? "" : " for " + esc(org)) + "</h1><p class=muted>Mock GitHub. "
+                + "PatchProof sent this app's settings as a manifest. Creating it hands PatchProof the app's ID, "
+                + "private key, OAuth client and webhook secret.</p>"
+                + "<form class=box method=post action=\"" + esc(server.webUrl()) + "/settings/apps/new/confirm\">"
+                + "<input type=hidden name=manifest value=\"" + esc(form.getFirst("manifest")) + "\">"
+                + "<input type=hidden name=state value=\"" + esc(state) + "\">"
+                + (org == null
+                    ? "<p><label>Signed in as (GitHub username)<br><input name=owner value=\"demo-operator\" required pattern=\"[A-Za-z0-9-]{1,39}\"></label></p>"
+                    : "<input type=hidden name=org value=\"" + esc(org) + "\">")
+                + "<p><label>GitHub App name<br><input name=name value=\"" + esc(manifest.path("name").asString("")) + "\" required></label></p>"
+                + "<p class=muted>Homepage: " + esc(manifest.path("url").asString("")) + "<br>Webhook: "
+                + (hook ? esc(manifest.path("hook_attributes").path("url").asString("")) : "off") + "</p>"
+                + "<p>Repository permissions:</p><ul>" + perms + "</ul>"
+                + "<p><button type=submit>Create GitHub App</button></p></form>";
+        return page("Create GitHub App", body);
+    }
+
+    @PostMapping(value = "/settings/apps/new/confirm", consumes = MediaType.APPLICATION_FORM_URLENCODED_VALUE)
+    public ResponseEntity<Void> createApp(@RequestParam MultiValueMap<String, String> form) throws Exception {
+        JsonNode manifest = manifest(form.getFirst("manifest"));
+        String org = form.getFirst("org");
+        String owner = org != null ? org : form.getFirst("owner");
+        String name = form.getFirst("name") == null ? "" : form.getFirst("name").strip();
+        if (owner == null || !owner.matches("[A-Za-z0-9-]{1,39}") || name.isEmpty() || name.length() > 34) {
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT, "Name and owner are required");
+        }
+        String redirect = manifest.path("redirect_url").asString("");
+        if (!(redirect.startsWith("http://localhost:") || redirect.startsWith("http://127.0.0.1:"))) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "redirect_url must be a local URL in the mock");
+        }
+        KeyPairGenerator gen = KeyPairGenerator.getInstance("RSA");
+        gen.initialize(2048);
+        KeyPair pair = gen.generateKeyPair();
+        String pem = "-----BEGIN PRIVATE KEY-----\n"
+                + Base64.getMimeEncoder(64, "\n".getBytes(StandardCharsets.US_ASCII)).encodeToString(pair.getPrivate().getEncoded())
+                + "\n-----END PRIVATE KEY-----\n";
+        boolean hook = manifest.path("hook_attributes").path("active").asBoolean(false);
+
+        CreatedApp app = new CreatedApp();
+        app.id = String.valueOf(700000 + RANDOM.nextInt(99999));
+        app.slug = name.toLowerCase(java.util.Locale.ROOT).replaceAll("[^a-z0-9]+", "-").replaceAll("^-|-$", "");
+        app.name = name;
+        app.owner = owner;
+        app.ownerType = org != null ? "Organization" : "User";
+        app.clientId = "Iv23mock" + random(6);
+        app.clientSecret = random(20);
+        app.webhookSecret = hook ? random(20) : null;
+        app.publicKey = Base64.getEncoder().encodeToString(pair.getPublic().getEncoded());
+        app.createdAt = Instant.now().toString();
+        synchronized (server) {
+            State s = server.load();
+            s.createdApp = app;
+            server.save(s);
+        }
+
+        Map<String, Object> conversion = new LinkedHashMap<>();
+        conversion.put("id", Long.parseLong(app.id));
+        conversion.put("slug", app.slug);
+        conversion.put("name", app.name);
+        conversion.put("owner", Map.of("login", owner, "type", app.ownerType));
+        conversion.put("html_url", server.webUrl() + "/apps/" + app.slug);
+        conversion.put("client_id", app.clientId);
+        conversion.put("client_secret", app.clientSecret);
+        conversion.put("webhook_secret", app.webhookSecret);
+        conversion.put("pem", pem);
+        conversion.put("permissions", manifest.path("default_permissions"));
+        conversion.put("events", manifest.path("default_events"));
+        conversion.put("created_at", app.createdAt);
+        String code = random(10);
+        conversions.put(code, new Conversion(conversion, Instant.now().plus(Duration.ofHours(1))));
+        log.info("Mock GitHub created the app {} ({}) for {}", app.slug, app.id, owner);
+        String target = redirect + (redirect.contains("?") ? "&" : "?") + "code=" + enc(code)
+                + "&state=" + enc(form.getFirst("state") == null ? "" : form.getFirst("state"));
+        return ResponseEntity.status(HttpStatus.FOUND).location(URI.create(target)).build();
+    }
+
+    /** POST /app-manifests/{code}/conversions: no authentication; the code works once, within an hour. */
+    @PostMapping("/api/app-manifests/{code}/conversions")
+    public ResponseEntity<Map<String, Object>> convert(@PathVariable String code) {
+        Conversion c = conversions.remove(code);
+        if (c == null || c.expiresAt().isBefore(Instant.now())) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Not Found");
+        return ResponseEntity.status(HttpStatus.CREATED).body(c.body());
+    }
+
+    private JsonNode manifest(String raw) {
+        if (raw == null || raw.isBlank()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "manifest is required");
+        try {
+            JsonNode m = json.readTree(raw);
+            if (!m.hasNonNull("url")) throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT, "url wasn't supplied");
+            return m;
+        } catch (ResponseStatusException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "manifest is not valid JSON");
+        }
+    }
+
     // --- helpers --------------------------------------------------------------------------------------------------
 
     private String selectionForm(String owner, Installation existing) {
+        Identity app = app();
         List<String> repos = server.bareRepos(owner);
         boolean all = existing != null && existing.selection.equals("all");
         Set<String> chosen = existing == null ? Set.of() : new LinkedHashSet<>(server.installationRepos(existing));
@@ -379,7 +507,8 @@ public class MockGitHubApp {
         m.put("id", inst.id);
         m.put("account", Map.of("login", inst.account, "id", inst.accountId, "type", inst.accountType));
         m.put("repository_selection", inst.selection);
-        m.put("app_slug", app.slug());
+        Identity app = app();
+        m.put("app_slug", app == null ? null : app.slug());
         m.put("suspended_at", null);
         m.put("created_at", inst.createdAt);
         return m;
@@ -432,13 +561,18 @@ public class MockGitHubApp {
         String port = env.getProperty("local.server.port", env.getProperty("server.port", "8085"));
         byte[] body = json.writeValueAsBytes(webhook.get("payload"));
         String event = (String) webhook.get("event");
+        Identity app = app();
+        if (app == null || app.webhookSecret() == null || app.webhookSecret().isBlank()) {
+            log.info("Mock GitHub did not send the {} webhook: the app has no active webhook", event);
+            return 0;
+        }
         try {
             var res = http.post().uri("http://localhost:" + port + "/api/github/webhook")
                     .contentType(MediaType.APPLICATION_JSON)
                     .header("User-Agent", "GitHub-Hookshot/mock")
                     .header("X-GitHub-Event", event)
                     .header("X-GitHub-Delivery", UUID.randomUUID().toString())
-                    .header("X-Hub-Signature-256", WebhookSignature.sign(app.webhookSecret() == null ? "" : app.webhookSecret(), body))
+                    .header("X-Hub-Signature-256", WebhookSignature.sign(app.webhookSecret(), body))
                     .body(body).retrieve().toBodilessEntity();
             log.info("Mock GitHub delivered {} webhook: {}", event, res.getStatusCode());
             return res.getStatusCode().value();
@@ -452,9 +586,11 @@ public class MockGitHubApp {
         if (auth == null || !auth.startsWith("Bearer ")) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "A JSON web token could not be decoded");
         String[] parts = auth.substring(7).split("\\.");
         if (parts.length != 3) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "A JSON web token could not be decoded");
+        Identity app = app();
+        if (app == null) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Integration not found");
         try {
             Signature verifier = Signature.getInstance("SHA256withRSA");
-            verifier.initVerify(publicKey());
+            verifier.initVerify(publicKey(app));
             verifier.update((parts[0] + "." + parts[1]).getBytes(StandardCharsets.US_ASCII));
             if (!verifier.verify(Base64.getUrlDecoder().decode(parts[2]))) throw new SecurityException("signature");
             JsonNode claims = json.readTree(Base64.getUrlDecoder().decode(parts[1]));
@@ -483,7 +619,8 @@ public class MockGitHubApp {
     }
 
     private void checkClient(String clientId, String redirectUri) {
-        if (!app.signInConfigured() || !app.clientId().equals(clientId)) {
+        Identity app = app();
+        if (app == null || !app.signInConfigured() || !app.clientId().equals(clientId)) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "unknown client_id");
         }
         if (redirectUri == null || !(redirectUri.startsWith("http://localhost:") || redirectUri.startsWith("http://127.0.0.1:"))) {
@@ -491,17 +628,36 @@ public class MockGitHubApp {
         }
     }
 
-    private void checkSlug(String slug) {
-        if (app.slug() == null || !app.slug().equals(slug)) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+    private Identity checkSlug(String slug) {
+        Identity app = app();
+        if (app == null || app.slug() == null || !app.slug().equals(slug)) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        return app;
     }
 
-    private PublicKey publicKey() throws IOException {
-        return GitHubAppAuth.publicKeyOf(GitHubAppAuth.loadKey(Files.readString(Path.of(app.privateKeyPath()))));
+    private Identity app() {
+        PatchProofProperties.App configured = props.github().app();
+        if (configured.configured()) {
+            return new Identity(configured.id(), configured.slug(), configured.clientId(), configured.clientSecret(),
+                    configured.webhookSecret(), null);
+        }
+        synchronized (server) {
+            CreatedApp c = server.load().createdApp;
+            return c == null ? null : new Identity(c.id, c.slug, c.clientId, c.clientSecret, c.webhookSecret, c.publicKey);
+        }
+    }
+
+    private PublicKey publicKey(Identity app) throws Exception {
+        if (app.publicKey() != null) {
+            return KeyFactory.getInstance("RSA").generatePublic(new X509EncodedKeySpec(Base64.getDecoder().decode(app.publicKey())));
+        }
+        String path = props.github().app().privateKeyPath();
+        return GitHubAppAuth.publicKeyOf(GitHubAppAuth.loadKey(Files.readString(Path.of(path))));
     }
 
     /** Creates the demo app's private key on first start (never committed; lives in the git-ignored work dir). */
     private void ensureDemoKey() {
-        if (app.privateKeyPath() == null || app.privateKeyPath().isBlank()) return;
+        PatchProofProperties.App app = props.github().app();
+        if (app.id() == null || app.id().isBlank() || app.privateKeyPath() == null || app.privateKeyPath().isBlank()) return;
         Path key = Path.of(app.privateKeyPath());
         if (Files.exists(key)) return;
         try {

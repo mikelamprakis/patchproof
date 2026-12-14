@@ -1,0 +1,16 @@
+# Keep the build context small and free of secrets: only frontend/ and backend/ sources are copied in.
+**/node_modules
+**/dist
+**/target
+.git
+.work
+.idea
+.vscode
+demo
+docs
+deploy
+backend/config
+**/*.pem
+**/.env
+**/*.log
+**/.DS_Store

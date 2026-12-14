@@ -18,10 +18,12 @@ public class BuildRunner {
 
     private final CommandRunner commands;
     private final PatchProofProperties.Runner props;
+    private final Path workDir;
 
     public BuildRunner(CommandRunner commands, PatchProofProperties properties) {
         this.commands = commands;
         this.props = properties.runner();
+        this.workDir = Path.of(properties.workDir()).toAbsolutePath().normalize();
     }
 
     public String mode() {
@@ -37,12 +39,30 @@ public class BuildRunner {
         List<String> docker = new ArrayList<>(List.of("docker", "run", "--rm", "--name", name,
                 "--cpus", props.cpus(), "--memory", props.memory(), "--pids-limit", "1024",
                 "--security-opt", "no-new-privileges",
-                "-v", workingCopy.toAbsolutePath() + ":/workspace",
-                "-v", props.cacheVolume() + ":/root/.m2",
-                "-w", "/workspace", props.image()));
+                "-v", props.cacheVolume() + ":/root/.m2"));
+        docker.addAll(workspaceMount(workingCopy));
+        docker.addAll(List.of("-w", "/workspace", props.image()));
         docker.addAll(command);
         return commands.run(docker, workingCopy, log, timeout, java.util.Map.of(),
                 () -> commands.run(List.of("docker", "kill", name), workingCopy, log, Duration.ofSeconds(30)));
+    }
+
+    /**
+     * The working copy, mounted at /workspace. Normally a bind mount of its path. When PatchProof runs in a
+     * container (work-volume set), that path exists only inside PatchProof's container, so the build container
+     * mounts the matching sub-folder of the shared work volume instead (Docker 26+).
+     */
+    List<String> workspaceMount(Path workingCopy) {
+        Path dir = workingCopy.toAbsolutePath().normalize();
+        String volume = props.workVolume();
+        if (volume == null || volume.isBlank()) {
+            return List.of("-v", dir + ":/workspace");
+        }
+        if (!dir.startsWith(workDir) || dir.equals(workDir)) {
+            throw new IllegalArgumentException("working copy " + dir + " is outside the work directory " + workDir);
+        }
+        String subpath = workDir.relativize(dir).toString().replace('\\', '/');
+        return List.of("--mount", "type=volume,src=" + volume + ",dst=/workspace,volume-subpath=" + subpath);
     }
 
     /** Splits an operator-configured build command into arguments; no shell is involved. */

@@ -10,7 +10,7 @@
 | `scan` | Scan runs (one model for manual/scheduled/continuous), pipeline job, finding reconciler |
 | `jobs` | Durable PostgreSQL job queue with leases (`FOR UPDATE SKIP LOCKED`), retries, backoff |
 | `remediation` | Planner (fixed-version choice, registry check, blockers), POM editor, candidate verifier, Maven log analysis, `REMEDIATE` job, PR rendering |
-| `github` | GitHub App: JWT and installation tokens (`GitHubAppAuth`), app REST calls, `GITHUB_SYNC` job (installation and repository reconciliation), webhook endpoint with HMAC verification and delivery dedupe, Sign in with GitHub policy, status API |
+| `github` | GitHub App: JWT and installation tokens (`GitHubAppAuth`), app REST calls, `GITHUB_SYNC` job (installation and repository reconciliation), webhook endpoint with HMAC verification and delivery dedupe, Sign in with GitHub policy, status API, one-click app setup (`GitHubAppSetup`, manifest flow) and the effective app credentials (`GitHubAppCredentials`: configuration or stored by the setup) |
 | `scm` | Git working copies (CLI, per-command auth header), GitHub REST/GraphQL client |
 | `exec` | Command runner (clean env, timeouts, logs) and build runner (Docker sandbox or local) |
 | `report` | Run and failure reports (Markdown → sanitised HTML), `RUN_REPORT` job, email outbox and `EMAIL_DELIVERY` job |
@@ -114,12 +114,41 @@ GitHub ──webhook (HMAC)──▶ /api/github/webhook ──▶ github_webhoo
 - `GitHubTokenProvider` gives app repositories an installation token narrowed to that one repository. Manual
   repositories use the static token.
 
+### One-click setup (manifest flow)
+
+```
+/setup (setup code from the log, or a signed-in operator)
+   │  POST /api/github/setup/manifest ── name, permissions, URLs; state kept in the session
+   ▼
+browser form POST ──▶ github.com/settings/apps/new?state=… ── person clicks "Create GitHub App"
+   │
+   ▼  redirect: /api/github/setup/callback?code=…&state=…   (state checked against the session, used once)
+POST /app-manifests/{code}/conversions ──▶ id, slug, pem, client id/secret, webhook secret, owner
+   │
+   ▼
+GitHubAppCredentials.save ──▶ <data-dir>/github-app/{app.json, private-key.pem} (0600, dir 0700)
+   └─ switches the effective app at once; GitHubAppAuth reloads the key and drops cached tokens
+```
+
+- Every consumer (`GitHubAppAuth`, webhooks, sign-in, status, the OAuth client lookup) asks
+  `GitHubAppCredentials.app()` per call, so no restart is needed. An app in the configuration always wins, and
+  the setup refuses to run while any app is configured.
+- The OAuth client registration is looked up per request and is absent until an app exists. Spring Security's
+  `oauth2Login` is therefore always wired.
+- Operators after setup: the owning personal account, plus the first GitHub user to sign in from the browser
+  session that completed the setup (one-time claim, stored in `app.json`). That user's sign-in returns to
+  `/setup` for the install step.
+
 ## Security notes
 
 - GitHub App: the private key is read from a file or a secret and used only to sign 9-minute JWTs. Installation
   tokens are narrowed to one repository and four permissions, cached in memory only, and never written to the
   working copy. Webhooks must carry a valid HMAC-SHA256 signature (constant-time compare). The endpoint does
   nothing without a configured secret, and each delivery id is processed once.
+- One-click setup: only while no app is configured. Getting a manifest needs the random 96-bit setup code printed
+  in the log at start-up (constant-time compare), or an operator session. The callback is accepted only with the
+  state stored in the same browser session, once. The conversion code is single-use and expires in an hour. The
+  stored key and secrets are owner-only files outside the repository and are never returned by any API.
 - Sign in with GitHub proves identity only. An allow-list (or membership of an installation) decides who is an
   operator, and anyone else is refused before a session is created. The OAuth flow uses state and PKCE (Spring
   Security).

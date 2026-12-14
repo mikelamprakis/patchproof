@@ -63,6 +63,7 @@ class DetectionAcceptanceTest {
         registry.add("patchproof.osv.retry-backoff", () -> "10ms");
         registry.add("patchproof.jobs.worker-enabled", () -> "false");
         registry.add("patchproof.github.app.id", () -> "");   // no GitHub App sync in this test
+        registry.add("patchproof.data-dir", () -> System.getProperty("java.io.tmpdir") + "/patchproof-test-no-data");
     }
 
     private static final String COMMIT_A = "a".repeat(40);

@@ -1,0 +1,9 @@
+# Try the one-click GitHub App setup locally: run with profiles "demo,setup". The demo app is switched off, so
+# PatchProof starts unconnected and the mock GitHub plays github.com's "Create GitHub App" page. What the setup
+# stores goes to .work/setup-demo (delete it, and the mock's state, to start over: demo/run-github-app.sh --reset).
+patchproof:
+  data-dir: ${PATCHPROOF_DATA_DIR:../.work/setup-demo}
+  github:
+    app:
+      id: ""
+      webhook-secret: ""

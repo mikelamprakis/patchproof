@@ -1,5 +1,7 @@
 package dev.patchproof.config;
 
+import dev.patchproof.github.GitHubAppCredentials;
+import dev.patchproof.github.GitHubAppSetup;
 import dev.patchproof.github.GitHubSignIn;
 import java.util.ArrayList;
 import java.util.List;
@@ -10,7 +12,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.core.userdetails.User;
-import org.springframework.security.oauth2.client.registration.InMemoryClientRegistrationRepository;
+import org.springframework.security.oauth2.client.registration.ClientRegistrationRepository;
 import org.springframework.security.oauth2.core.OAuth2AuthenticationException;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.core.userdetails.UserDetailsService;
@@ -31,22 +33,29 @@ public class SecurityConfig {
     private static final Logger log = LoggerFactory.getLogger(SecurityConfig.class);
 
     @Bean
-    SecurityFilterChain filterChain(HttpSecurity http, PatchProofProperties properties) throws Exception {
-        if (properties.github().app().signInConfigured()) {
-            String home = properties.publicUrl();
-            http.oauth2Login(oauth -> oauth
-                    .clientRegistrationRepository(new InMemoryClientRegistrationRepository(
-                            GitHubSignIn.registration(properties)))
-                    .userInfoEndpoint(user -> user.userService(new GitHubSignIn(properties)))
-                    .successHandler((req, res, a) -> res.sendRedirect(home + "/"))
-                    .failureHandler((req, res, e) -> res.sendRedirect(home + "/?signin="
-                            + (e instanceof OAuth2AuthenticationException o
-                                    && GitHubSignIn.DENIED.equals(o.getError().getErrorCode()) ? "denied" : "failed"))));
-        }
+    SecurityFilterChain filterChain(HttpSecurity http, PatchProofProperties properties,
+                                    GitHubAppCredentials credentials) throws Exception {
+        // Always wired: the app (and its OAuth client) may appear at runtime through the one-click setup, so the
+        // client registration is looked up per request and is absent until an app with a client secret exists.
+        String home = properties.publicUrl();
+        ClientRegistrationRepository registrations = id -> GitHubSignIn.REGISTRATION_ID.equals(id)
+                ? GitHubSignIn.registration(properties, credentials.app()) : null;
+        http.oauth2Login(oauth -> oauth
+                .clientRegistrationRepository(registrations)
+                .userInfoEndpoint(user -> user.userService(new GitHubSignIn(properties, credentials)))
+                .successHandler((req, res, a) -> {
+                    var session = req.getSession(false);
+                    boolean setup = session != null && session.getAttribute(GitHubAppSetup.RETURN_ATTRIBUTE) != null;
+                    if (setup) session.removeAttribute(GitHubAppSetup.RETURN_ATTRIBUTE);
+                    res.sendRedirect(home + (setup ? "/setup" : "/"));
+                })
+                .failureHandler((req, res, e) -> res.sendRedirect(home + "/?signin="
+                        + (e instanceof OAuth2AuthenticationException o
+                                && GitHubSignIn.DENIED.equals(o.getError().getErrorCode()) ? "denied" : "failed"))));
         http
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers("/api/ingest/**", "/api/github/webhook", "/mock-osv/**", "/mock-github/**",
-                                "/api/auth/csrf", "/api/auth/providers", "/actuator/health").permitAll()
+                        .requestMatchers("/api/ingest/**", "/api/github/webhook", "/api/github/setup/**", "/mock-osv/**",
+                                "/mock-github/**", "/api/auth/csrf", "/api/auth/providers", "/actuator/health").permitAll()
                         .requestMatchers("/api/**", "/actuator/**").authenticated()
                         .anyRequest().permitAll())
                 .csrf(csrf -> csrf.spa().ignoringRequestMatchers("/api/ingest/**", "/api/github/webhook", "/mock-osv/**", "/mock-github/**"))
@@ -68,7 +77,7 @@ public class SecurityConfig {
     }
 
     @Bean
-    UserDetailsService operators(PatchProofProperties properties) {
+    UserDetailsService operators(PatchProofProperties properties, GitHubAppCredentials credentials) {
         List<UserDetails> users = new ArrayList<>();
         for (var op : properties.security().operators()) {
             if (op.username() == null || op.password() == null || !op.password().startsWith("{")) {
@@ -77,7 +86,7 @@ public class SecurityConfig {
             }
             users.add(User.withUsername(op.username()).password(op.password()).roles("OPERATOR").build());
         }
-        if (users.isEmpty() && !properties.github().app().signInConfigured()) {
+        if (users.isEmpty() && credentials.fromConfig() && !credentials.app().signInConfigured()) {
             log.warn("No operators configured (patchproof.security.operators) and no GitHub sign-in; "
                     + "nobody can sign in to the dashboard");
         }

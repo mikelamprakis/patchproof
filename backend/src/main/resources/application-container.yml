@@ -1,0 +1,21 @@
+# Profile of the Docker image (see deploy/compose.yaml). Settings come from environment variables, which
+# deploy/.env sets. Mail uses Spring's own variables (SPRING_MAIL_HOST, SPRING_MAIL_PORT, ...).
+server:
+  port: 8080
+  # Behind a TLS-terminating reverse proxy, trust its X-Forwarded-* headers so links and the GitHub sign-in
+  # callback use the public https address.
+  forward-headers-strategy: native
+
+patchproof:
+  public-url: ${PATCHPROOF_PUBLIC_URL:http://localhost:8080}
+  data-dir: ${PATCHPROOF_DATA_DIR:/data}          # the GitHub App the one-click setup creates (a volume)
+  work-dir: /work                                 # working copies: the patchproof-work volume
+  runner:
+    mode: ${PATCHPROOF_RUNNER_MODE:docker}
+    # Builds run in sibling containers on the host's Docker; they mount their working copy from this volume.
+    work-volume: ${PATCHPROOF_WORK_VOLUME:patchproof-work}
+  notifications:
+    recipients: ${PATCHPROOF_NOTIFY:}
+    from: ${PATCHPROOF_MAIL_FROM:PatchProof <patchproof@localhost>}
+  security:
+    github-logins: ${PATCHPROOF_GITHUB_LOGINS:}

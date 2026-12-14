@@ -91,6 +91,9 @@ export type WebhookDelivery = {
 
 export type GitHubStatus = {
   appConfigured: boolean;
+  source: "config" | "setup" | null;
+  appName: string | null;
+  appUrl: string | null;
   appId: string | null;
   slug: string | null;
   webhooksConfigured: boolean;
@@ -102,6 +105,26 @@ export type GitHubStatus = {
   installations: GitHubInstallation[];
   deliveries: WebhookDelivery[];
 };
+
+export type SetupStatus = {
+  configured: boolean;
+  source: "config" | "setup" | null;
+  codeRequired: boolean;
+  publicUrl: string;
+  webhooksSuggested: boolean;
+  suggestedName: string;
+  permissions: Record<string, string>;
+  appName?: string | null;
+  slug?: string | null;
+  owner?: string | null;
+  ownerType?: string | null;
+  appUrl?: string | null;
+  installUrl?: string | null;
+  signInConfigured?: boolean;
+  webhooksConfigured?: boolean;
+};
+
+export type SetupManifest = { action: string; manifest: Record<string, unknown> };
 
 export type ScanRepo = {
   repositoryId: number;
@@ -254,7 +277,10 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 
 export const api = {
   me: () => request<{ username: string }>("GET", "/api/auth/me"),
-  providers: () => request<{ password: boolean; github: boolean }>("GET", "/api/auth/providers"),
+  providers: () => request<{ password: boolean; github: boolean; setup: boolean }>("GET", "/api/auth/providers"),
+  setupStatus: () => request<SetupStatus>("GET", "/api/github/setup"),
+  setupManifest: (r: { setupCode?: string; name: string; organization?: string; webhooks: boolean }) =>
+    request<SetupManifest>("POST", "/api/github/setup/manifest", r),
   githubStatus: () => request<GitHubStatus>("GET", "/api/github/status"),
   refreshInventory: (id: number) => request<{ queued: boolean }>("POST", `/api/repositories/${id}/inventory`),
   githubSync: () => request<{ queued: boolean }>("POST", "/api/github/sync"),

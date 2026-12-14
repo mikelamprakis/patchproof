@@ -1,0 +1,52 @@
+# PatchProof, self-hosted: the app and its PostgreSQL database.
+#
+#   cp deploy/.env.example deploy/.env        # then set POSTGRES_PASSWORD (and the rest, if you need them)
+#   docker compose -f deploy/compose.yaml up -d --build
+#   docker compose -f deploy/compose.yaml logs patchproof | grep -A1 "setup code"
+#
+# Open PATCHPROOF_PUBLIC_URL/setup, enter the code and connect GitHub in one click. See docs/self-hosting.md.
+name: patchproof-server   # distinct from the development compose project in the repository root
+
+services:
+  patchproof:
+    build:
+      context: ..
+    image: patchproof:local
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "${PATCHPROOF_BIND:-127.0.0.1}:${PATCHPROOF_PORT:-8080}:8080"
+    env_file: .env       # optional settings (mail, recipients, …) are passed only when set there
+    environment:
+      PATCHPROOF_DB_URL: jdbc:postgresql://db:5432/patchproof
+      PATCHPROOF_DB_USER: patchproof
+      PATCHPROOF_DB_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
+      PATCHPROOF_WORK_VOLUME: patchproof-work
+    volumes:
+      - patchproof-data:/data          # the GitHub App credentials the one-click setup creates
+      - patchproof-work:/work          # repository working copies and build logs
+      # Builds run untrusted repository code in throwaway sibling containers, so PatchProof needs the Docker
+      # daemon. Whoever controls this container controls the host's Docker: expose it only to operators.
+      - /var/run/docker.sock:/var/run/docker.sock
+
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: patchproof
+      POSTGRES_USER: patchproof
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
+    volumes:
+      - patchproof-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U patchproof"]
+      interval: 2s
+      retries: 30
+
+volumes:
+  patchproof-db:
+  patchproof-data:
+  patchproof-work:
+    name: patchproof-work   # fixed name: build containers mount it by name

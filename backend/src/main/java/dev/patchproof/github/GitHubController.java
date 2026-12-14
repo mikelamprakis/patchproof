@@ -21,9 +21,12 @@ public class GitHubController {
     private final JdbcClient jdbc;
     private final ObjectMapper json;
     private final InstallationSync sync;
+    private final GitHubAppCredentials credentials;
 
-    public GitHubController(PatchProofProperties props, JdbcClient jdbc, ObjectMapper json, InstallationSync sync) {
+    public GitHubController(PatchProofProperties props, JdbcClient jdbc, ObjectMapper json, InstallationSync sync,
+                            GitHubAppCredentials credentials) {
         this.props = props;
+        this.credentials = credentials;
         this.jdbc = jdbc;
         this.json = json;
         this.sync = sync;
@@ -31,10 +34,13 @@ public class GitHubController {
 
     @GetMapping("/api/github/status")
     public Map<String, Object> status() {
-        var app = props.github().app();
+        var app = credentials.app();
         String web = props.github().webUrl();
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("appConfigured", app.configured());
+        out.put("source", !app.configured() ? null : credentials.fromConfig() ? "config" : "setup");
+        out.put("appName", credentials.stored().map(GitHubAppCredentials.Stored::name).orElse(app.slug()));
+        out.put("appUrl", credentials.stored().map(GitHubAppCredentials.Stored::htmlUrl).orElse(null));
         out.put("appId", app.id());
         out.put("slug", app.slug());
         out.put("webhooksConfigured", app.webhookSecret() != null && !app.webhookSecret().isBlank());
@@ -73,7 +79,7 @@ public class GitHubController {
     @PostMapping("/api/github/sync")
     @ResponseStatus(HttpStatus.ACCEPTED)
     public Map<String, Object> syncNow() {
-        if (!props.github().app().configured()) {
+        if (!credentials.configured()) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "the GitHub App is not configured");
         }
         sync.request(null);

@@ -29,15 +29,15 @@ public class WebhookController {
     private static final Logger log = LoggerFactory.getLogger(WebhookController.class);
     private static final String ZERO_SHA = "0000000000000000000000000000000000000000";
 
-    private final PatchProofProperties.App app;
+    private final GitHubAppCredentials credentials;
     private final JdbcClient jdbc;
     private final JobQueue jobs;
     private final InstallationSync sync;
     private final ObjectMapper json;
 
-    public WebhookController(PatchProofProperties props, JdbcClient jdbc, JobQueue jobs, InstallationSync sync,
+    public WebhookController(GitHubAppCredentials credentials, JdbcClient jdbc, JobQueue jobs, InstallationSync sync,
                              ObjectMapper json) {
-        this.app = props.github().app();
+        this.credentials = credentials;
         this.jdbc = jdbc;
         this.jobs = jobs;
         this.sync = sync;
@@ -51,6 +51,7 @@ public class WebhookController {
             @RequestHeader(value = "X-GitHub-Delivery", required = false) String delivery,
             @RequestHeader(value = "X-Hub-Signature-256", required = false) String signature,
             @RequestBody(required = false) byte[] body) {
+        PatchProofProperties.App app = credentials.app();
         if (app.webhookSecret() == null || app.webhookSecret().isBlank()) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of("error", "webhooks are not configured"));
         }
@@ -119,7 +120,7 @@ public class WebhookController {
         var known = jdbc.sql("""
                         SELECT id FROM repository WHERE github_repo_id = :gid AND enabled AND removed_at IS NULL""")
                 .param("gid", repo.get("id").asLong()).query(Long.class).optional();
-        if (known.isEmpty() || !app.refreshInventory()) return null;
+        if (known.isEmpty() || !credentials.app().refreshInventory()) return null;
         jdbc.sql("UPDATE repository SET default_branch = :b WHERE id = :id").param("b", defaultBranch)
                 .param("id", known.get()).update();
         InventoryRefreshJobHandler.request(jobs, jdbc, known.get(), after);

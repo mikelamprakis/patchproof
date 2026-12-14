@@ -92,6 +92,7 @@ class GitHubAppAcceptanceTest {
         registry.add("patchproof.github.app.private-key-path", () -> TMP.resolve("app.pem").toString());
         registry.add("patchproof.demo.mock-github.git-root", GIT_ROOT::toString);
         registry.add("patchproof.work-dir", () -> TMP.resolve("work").toString());
+        registry.add("patchproof.data-dir", () -> TMP.resolve("data").toString());
         registry.add("patchproof.runner.mode", () -> "local");
         registry.add("patchproof.jobs.worker-enabled", () -> "false");
         registry.add("patchproof.jobs.retry-base-delay", () -> "0s");
