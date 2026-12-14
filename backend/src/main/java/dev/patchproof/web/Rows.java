@@ -11,11 +11,11 @@ import org.springframework.jdbc.core.RowMapper;
 import tools.jackson.databind.ObjectMapper;
 
 /** Maps read-model rows to JSON-ready maps: snake_case columns become camelCase, *_json columns are parsed. */
-final class Rows {
+public final class Rows {
 
     private Rows() {}
 
-    static RowMapper<Map<String, Object>> mapper(ObjectMapper json) {
+    public static RowMapper<Map<String, Object>> mapper(ObjectMapper json) {
         return (rs, n) -> toMap(rs, json);
     }
 

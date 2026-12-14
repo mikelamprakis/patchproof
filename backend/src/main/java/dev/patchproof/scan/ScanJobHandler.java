@@ -1,19 +1,14 @@
 package dev.patchproof.scan;
 
-import dev.patchproof.advisory.AdvisoryStore;
+import dev.patchproof.advisory.AdvisorySync;
 import dev.patchproof.advisory.OsvClient;
 import dev.patchproof.advisory.OsvClient.VulnRef;
-import dev.patchproof.advisory.OsvUnavailableException;
 import dev.patchproof.advisory.PackageKey;
 import dev.patchproof.jobs.JobHandler;
 import dev.patchproof.jobs.JobQueue;
-import java.time.Instant;
 import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -35,15 +30,17 @@ public class ScanJobHandler implements JobHandler {
 
     private final JdbcClient jdbc;
     private final OsvClient osv;
-    private final AdvisoryStore advisories;
+    private final AdvisorySync advisorySync;
+    private final RunCoordinator coordinator;
     private final FindingReconciler reconciler;
     private final ObjectMapper json;
 
-    public ScanJobHandler(JdbcClient jdbc, OsvClient osv, AdvisoryStore advisories, FindingReconciler reconciler,
-                          ObjectMapper json) {
+    public ScanJobHandler(JdbcClient jdbc, OsvClient osv, AdvisorySync advisorySync, FindingReconciler reconciler,
+                          ObjectMapper json, RunCoordinator coordinator) {
         this.jdbc = jdbc;
         this.osv = osv;
-        this.advisories = advisories;
+        this.advisorySync = advisorySync;
+        this.coordinator = coordinator;
         this.reconciler = reconciler;
         this.json = json;
     }
@@ -82,20 +79,7 @@ public class ScanJobHandler implements JobHandler {
         heartbeat.run();
 
         // ADVISORIES: fetch full records only for ids that are new or whose `modified` moved on.
-        Map<String, Instant> listed = new HashMap<>();
-        outcome.results().values().forEach(refs -> refs.forEach(r -> listed.merge(r.id(),
-                r.modified() == null ? Instant.EPOCH : r.modified(), (a, b) -> a.isAfter(b) ? a : b)));
-        Map<String, Instant> stored = advisories.modifiedOf(listed.keySet());
-        for (var e : listed.entrySet()) {
-            Instant have = stored.get(e.getKey());
-            if (have != null && !e.getValue().isAfter(have)) continue;
-            try {
-                advisories.upsert(osv.getVulnerability(e.getKey()));
-            } catch (OsvUnavailableException ex) {
-                log.warn("Could not fetch advisory {}: {}", e.getKey(), ex.getMessage());
-            }
-        }
-        var loaded = advisories.getAll(listed.keySet());
+        var loaded = advisorySync.sync(outcome.results());
         jdbc.sql("UPDATE scan_run SET stage = 'RECONCILE' WHERE id = :id").param("id", runId).update();
         heartbeat.run();
 
@@ -126,14 +110,9 @@ public class ScanJobHandler implements JobHandler {
                 .update();
     }
 
+    /** Detection is done: either finish the run or hand it to remediation (which finishes it later). */
     private void finish(long runId) {
-        Set<String> statuses = new HashSet<>(jdbc.sql("SELECT DISTINCT status FROM scan_repo WHERE scan_run_id = :run")
-                .param("run", runId).query(String.class).list());
-        statuses.remove("SKIPPED");
-        statuses.remove("COMPLETED");
-        String status = statuses.isEmpty() ? "COMPLETED" : "INCOMPLETE";
-        jdbc.sql("UPDATE scan_run SET status = :s, stage = 'DONE', completed_at = now() WHERE id = :id")
-                .param("s", status).param("id", runId).update();
+        coordinator.detectionFinished(runId);
     }
 
     private void recordLookups(OsvClient.BatchOutcome outcome) {

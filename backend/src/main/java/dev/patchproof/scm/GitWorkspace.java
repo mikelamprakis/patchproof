@@ -1,0 +1,94 @@
+package dev.patchproof.scm;
+
+import dev.patchproof.exec.CommandRunner;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.List;
+
+/**
+ * Git operations on one isolated working copy, using the git CLI. Credentials are passed per command as an
+ * HTTP header and are never written into the working copy's config, which build steps can read.
+ */
+public final class GitWorkspace {
+
+    private static final Duration TIMEOUT = Duration.ofMinutes(5);
+
+    private final CommandRunner runner;
+    private final Path dir;
+    private final Path log;
+    private final String token;
+
+    public GitWorkspace(CommandRunner runner, Path dir, Path log, String token) {
+        this.runner = runner;
+        this.dir = dir;
+        this.log = log;
+        this.token = token;
+    }
+
+    public Path dir() {
+        return dir;
+    }
+
+    /** Clones and checks out the exact base commit on a fresh branch. */
+    public void cloneAt(String url, String commit, String branch) throws IOException {
+        Files.createDirectories(dir.getParent());
+        run(dir.getParent(), withAuth(url, "clone", "--no-tags", "--quiet", url, dir.getFileName().toString()));
+        run(dir, List.of("git", "checkout", "--quiet", "-B", branch, commit));
+        String head = output("rev-parse", "HEAD");
+        if (!head.equals(commit)) {
+            throw new IllegalStateException("checked out " + head + " instead of base commit " + commit);
+        }
+    }
+
+    public String commit(List<Path> files, String message, String authorName, String authorEmail) throws IOException {
+        List<String> add = new ArrayList<>(List.of("git", "add", "--"));
+        files.forEach(f -> add.add(dir.relativize(f).toString()));
+        run(dir, add);
+        run(dir, List.of("git", "-c", "user.name=" + authorName, "-c", "user.email=" + authorEmail,
+                "-c", "commit.gpgsign=false", "commit", "--quiet", "--no-verify", "-m", message));
+        return output("rev-parse", "HEAD");
+    }
+
+    /** Force-pushes the candidate: the remediation branch always holds exactly the latest verified candidate. */
+    public void forcePush(String url, String branch) throws IOException {
+        run(dir, withAuth(url, "push", "--force", "--quiet", url, "HEAD:refs/heads/" + branch));
+    }
+
+    private List<String> withAuth(String url, String... args) {
+        List<String> cmd = new ArrayList<>(List.of("git", "-c", "credential.helper=", "-c", "core.hooksPath=/dev/null"));
+        if (token != null && !token.isBlank() && url.startsWith("https://")) {
+            String basic = Base64.getEncoder().encodeToString(("x-access-token:" + token)
+                    .getBytes(StandardCharsets.UTF_8));
+            cmd.addAll(List.of("-c", "http.extraHeader=Authorization: Basic " + basic));
+        }
+        cmd.addAll(List.of(args));
+        return cmd;
+    }
+
+    private String output(String... args) throws IOException {
+        Path out = Files.createTempFile("pp-git", ".out");
+        try {
+            List<String> cmd = new ArrayList<>(List.of("git"));
+            cmd.addAll(List.of(args));
+            var result = runner.run(cmd, dir, out, TIMEOUT);
+            if (!result.ok()) throw new IllegalStateException("git " + args[0] + " failed");
+            List<String> lines = Files.readAllLines(out);
+            return lines.getLast().trim();
+        } finally {
+            Files.deleteIfExists(out);
+        }
+    }
+
+    private void run(Path cwd, List<String> cmd) {
+        var result = runner.run(cmd, cwd, log, TIMEOUT);
+        if (!result.ok()) {
+            throw new IllegalStateException("git " + cmd.stream().filter(a -> !a.startsWith("-") && !a.equals("git")
+                    && !a.contains("=")).findFirst().orElse("") + " failed (exit " + result.exitCode() + "); see attempt log");
+        }
+    }
+}

@@ -1,20 +1,23 @@
-import { Link, useParams } from "react-router-dom";
-import { ClockCounterClockwise } from "@phosphor-icons/react";
+import { Link } from "react-router-dom";
+import { ClockCounterClockwise, GitPullRequest } from "@phosphor-icons/react";
 import { api, type ScanRun } from "../api";
 import { ErrorAlert, SkeletonRows, StatusBadge, duration, formatTime, relativeTime, shortSha, useLoad } from "../components/ui";
 
-const STAGES = ["QUEUED", "LOOKUP", "ADVISORIES", "RECONCILE", "DONE"];
+const DETECT_STAGES = ["QUEUED", "LOOKUP", "ADVISORIES", "RECONCILE", "DONE"];
+const REMEDIATE_STAGES = ["QUEUED", "LOOKUP", "ADVISORIES", "RECONCILE", "REMEDIATE", "REPORT", "DONE"];
 const STAGE_LABEL: Record<string, string> = {
   QUEUED: "Queued",
   LOOKUP: "Querying OSV",
   ADVISORIES: "Fetching advisories",
   RECONCILE: "Updating findings",
+  REMEDIATE: "Patching, verifying and building",
+  REPORT: "Writing reports and email",
   DONE: "Done",
 };
-const active = (runs: ScanRun[]) => runs.some((r) => r.status === "QUEUED" || r.status === "RUNNING");
+export const isActive = (r: ScanRun) => r.status === "QUEUED" || r.status === "RUNNING";
+const active = (runs: ScanRun[]) => runs.some(isActive);
 
 export function ScansPage() {
-  const { id } = useParams();
   const { data: runs, error, refresh } = useLoad(api.scans, [], active);
 
   return (
@@ -22,7 +25,7 @@ export function ScansPage() {
       <div className="page-head">
         <div>
           <h1>Scan runs</h1>
-          <p className="muted">Each run checks the current snapshot of every selected repository against OSV.</p>
+          <p className="muted">Each run checks the current snapshot of every selected repository against OSV and, when asked, prepares upgrade PRs.</p>
         </div>
       </div>
       {error && <ErrorAlert message={error} onRetry={refresh} />}
@@ -34,33 +37,35 @@ export function ScansPage() {
         </div>
       )}
       <div className="stack">
-        {runs?.map((run) => <RunCard key={run.id} run={run} highlighted={String(run.id) === id} />)}
+        {runs?.map((run) => <RunCard key={run.id} run={run} linked />)}
       </div>
     </>
   );
 }
 
-function RunCard({ run, highlighted }: { run: ScanRun; highlighted: boolean }) {
-  const running = run.status === "QUEUED" || run.status === "RUNNING";
+export function RunCard({ run, linked }: { run: ScanRun; linked?: boolean }) {
+  const running = isActive(run);
+  const STAGES = run.remediate ? REMEDIATE_STAGES : DETECT_STAGES;
   const stageIndex = Math.max(0, STAGES.indexOf(run.stage));
+  const outcomes = (run.attempts ?? []).reduce<Record<string, number>>((m, a) => {
+    if (a.outcome) m[a.outcome] = (m[a.outcome] ?? 0) + 1;
+    return m;
+  }, {});
   const totals = (run.repositories ?? []).reduce(
     (t, r) => ({ created: t.created + (r.findingsNew ?? 0), resolved: t.resolved + (r.findingsResolved ?? 0) }),
     { created: 0, resolved: 0 },
   );
 
   return (
-    <section
-      className="card"
-      aria-labelledby={`run-${run.id}`}
-      style={highlighted ? { borderColor: "var(--ring)", boxShadow: "0 0 0 3px var(--primary-soft)" } : undefined}
-    >
+    <section className="card" aria-labelledby={`run-${run.id}`}>
       <div className="card-head">
         <div className="row" style={{ gap: 10 }}>
           <h2 id={`run-${run.id}`}>
-            <Link to={`/scans/${run.id}`} style={{ color: "inherit", textDecoration: "none" }}>Scan #{run.id}</Link>
+            {linked ? <Link to={`/scans/${run.id}`} style={{ color: "inherit" }}>Run #{run.id}</Link> : <>Detection</>}
           </h2>
-          <StatusBadge status={run.status} />
-          <span className="badge outline">{run.trigger.toLowerCase()}</span>
+          {linked && <StatusBadge status={run.status} />}
+          {linked && <span className="badge outline">{run.trigger.toLowerCase()}</span>}
+          {linked && run.remediate && <span className="badge info"><GitPullRequest aria-hidden /> upgrade PRs</span>}
         </div>
         <span className="subtle">
           {run.requestedBy ? `by ${run.requestedBy} · ` : ""}
@@ -91,6 +96,16 @@ function RunCard({ run, highlighted }: { run: ScanRun; highlighted: boolean }) {
           <dt>New findings</dt><dd className="num">{totals.created}</dd>
           <dt>Resolved</dt><dd className="num">{totals.resolved}</dd>
         </dl>
+        {linked && run.remediate && !running && (
+          <div className="row" aria-label="Remediation outcomes">
+            {outcomes.PR_READY ? <span className="badge ok">{outcomes.PR_READY} ready PR</span> : null}
+            {outcomes.PR_DRAFT ? <span className="badge warn">{outcomes.PR_DRAFT} draft PR</span> : null}
+            {outcomes.BLOCKED ? <span className="badge outline">{outcomes.BLOCKED} blocked</span> : null}
+            {outcomes.FAILED ? <span className="badge fail">{outcomes.FAILED} failed</span> : null}
+            {outcomes.SKIPPED ? <span className="badge outline">{outcomes.SKIPPED} skipped</span> : null}
+            <Link to={`/scans/${run.id}`} className="subtle" style={{ marginLeft: 4 }}>Details, reports and email →</Link>
+          </div>
+        )}
         {run.error && <ErrorAlert message={`Run failed: ${run.error}`} />}
       </div>
       <div className="table-wrap" style={{ borderTop: "1px solid var(--border)" }}>

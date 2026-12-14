@@ -1,11 +1,14 @@
 # PatchProof
 
-Detects known vulnerabilities in the dependencies of selected GitHub repositories and (in later milestones)
-prepares verified upgrade PRs and emails operators a report. See `CLAUDE.md` for the full product brief.
+Detects known vulnerabilities in the dependencies of selected GitHub repositories, prepares verified upgrade PRs
+and emails operators a report. See `CLAUDE.md` for the full product brief.
 
-**Status: milestone 1 (detection) is done.** Maven inventories are imported from CI, matched against OSV, and
-turned into deduplicated, classified findings with dependency paths and advisory links. Patching, PRs, reports,
-email, the GitHub App, and npm/Python come in later milestones (see [Roadmap](#roadmap)).
+**Status: milestones 1 (detection) and 2 (manual remediation, fully local) are done.** Maven inventories are
+imported from CI and matched against OSV. A manual run can then patch each repository on an isolated branch,
+re-resolve and re-check it against OSV, build and test it in a container, open a ready or draft PR with a commit
+status on the exact candidate SHA, record blockers when no fixed release exists, write a run report and a failure
+report, and email operators. Milestone 2 runs against a mock GitHub and local bare git repositories. The real
+GitHub App (installation tokens, webhooks) is still to come (see [Roadmap](#roadmap)).
 
 ## Layout
 
@@ -13,10 +16,10 @@ email, the GitHub App, and npm/Python come in later milestones (see [Roadmap](#r
 |---|---|
 | `backend/` | Java 21 / Spring Boot 4 modular monolith, PostgreSQL + Flyway, durable DB-backed jobs |
 | `frontend/` | React + Vite + TypeScript operator dashboard |
-| `demo/sample-repos/orders-service/` | Multi-module Maven sample with deliberately old dependencies |
+| `demo/sample-repos/` | Maven samples: `orders-service` (multi-module; the SnakeYAML 2.0 upgrade breaks compilation), `billing-service` (clean upgrade), `legacy-service` (no fix exists) |
 | `demo/osv-fixtures/{day1,day2}/` | Real OSV records, recorded from api.osv.dev, replayed by the demo |
 | `demo/ci/` | CI upload script and a GitHub Actions workflow example |
-| `demo/run-milestone1.sh` | Scripted milestone 1 demo |
+| `demo/run-milestone1.sh`, `demo/run-milestone2.sh` | Scripted demos |
 | `docs/architecture.md` | Design notes: data model, scan pipeline, finding classification |
 
 ## Run the demo
@@ -53,11 +56,103 @@ POST /api/demo/osv/outage   {"enabled":true}              # OSV returns 503: sca
 
 Reset everything with `docker compose down -v`.
 
+## Run the milestone 2 demo (manual remediation, fully local)
+
+```bash
+docker compose up -d db mailpit                                    # PostgreSQL + Mailpit (SMTP 1025, UI 8025)
+docker pull maven:3.9-eclipse-temurin-21                           # build container (once)
+(cd backend && mvn spring-boot:run -Dspring-boot.run.profiles=demo)
+(cd frontend && npm run dev)
+./demo/run-milestone2.sh --reset
+```
+
+The script turns each sample into one real commit in a local bare repository (`demo/.local-git/demo/*.git`,
+git-ignored), uploads its resolved tree for that exact commit, then starts **Run now** with *Prepare upgrade PRs*
+on the day-2 advisories. About a minute later:
+
+| Repository | Outcome | Why |
+|---|---|---|
+| `demo/billing-service` | **ready PR** | commons-text 1.9 → 1.10.0 by editing the `commons-text.version` property; advisories cleared, build and tests pass, `patchproof/verify` = success |
+| `demo/orders-service` | **draft PR** | commons-text 1.10.0 in the parent's dependencyManagement, plus a managed pin for the *transitive* snakeyaml 2.0 (via jackson-dataformat-yaml). `RoutingRules.java` uses the SnakeYAML 1.x constructor, so compilation fails: build failure at `compile`, `patchproof/verify` = failure, listed in the failure report |
+| `demo/legacy-service` | **blocked, no PR** | jackson-mapper-asl 1.9.13 has two advisories and no fixed release |
+
+Where to look:
+
+- Dashboard: **Scan runs → Run #N**: per-repo checks, changes, blockers, build errors, artifact digests, PR and
+  log links, **Retry** for failed attempts, both reports, email delivery status.
+- Mock GitHub: http://localhost:8085/mock-github: PRs with draft state, the commit status and the real git diff.
+- Mailpit: http://localhost:8025: one summary per operator, with links only and no logs.
+
+You can also do it by hand: on **Repositories**, select repos, keep *Prepare upgrade PRs* ticked and press
+**Run now**. Runs are safe to repeat: the stable branch `patchproof/security-upgrades` is force-pushed and the open
+PR is found by head and updated, never duplicated.
+
+Set `PATCHPROOF_RUNNER=local` to build with the Maven on your machine instead of Docker. That is faster, but it
+runs repository code unsandboxed, so use it only for trusted code.
+
+## Run the GitHub App demo (fully local)
+
+The mock GitHub also plays the GitHub App: it verifies the app's JWT, issues repository-scoped installation
+tokens, shows an install page where you pick repositories, sends HMAC-signed webhooks and serves the OAuth pages
+behind "Sign in with GitHub". The demo app's private key is generated on first start in
+`.work/demo-github-app.pem` (git-ignored).
+
+```bash
+docker compose up -d db mailpit
+(cd backend && mvn spring-boot:run -Dspring-boot.run.profiles=demo)
+(cd frontend && npm run dev)
+demo/run-github-app.sh --reset
+```
+
+The script creates an `acme` account with four repositories and installs the app on three of them. PatchProof
+syncs them and takes the inventories itself: it clones the default branch at the exact commit and resolves the
+Maven tree in the sandbox, with no CI upload. `acme/web-frontend` is npm, so it is marked "Not a Maven build".
+The script then pushes a commit to `acme/billing-service`. The push webhook refreshes that repository at the new
+commit.
+
+To connect a real GitHub App instead, copy `backend/application-live.example.yml` to
+`backend/config/application-live.yml` (git-ignored), fill it in, and start with
+`-Dspring-boot.run.profiles=live`. It uses its own database, `patchproof_live`
+(`docker compose exec db psql -U patchproof -c "CREATE DATABASE patchproof_live"`).
+
+Then, in the demo dashboard (http://localhost:5173):
+
+- Sign out, then **Sign in with GitHub**. On the mock's authorize page, `demo-operator` is allowed in and any
+  other login is refused (`patchproof.security.github-logins`).
+- **GitHub** page: the setup checklist, the installation, and the webhook deliveries.
+  **Choose repositories** opens the mock's installation settings. Tick `acme/legacy-service` and save: an
+  `installation_repositories` webhook arrives and the repository is synced and inventoried. Unticking a
+  repository disables it but keeps its history. **Uninstall** disables all of the installation's repositories.
+- **Repositories → Run now** on an `acme/…` repository opens the PR with an installation token limited to that
+  repository.
+
 ## Tests
 
 ```bash
 cd backend && mvn test     # needs Docker (Testcontainers PostgreSQL)
 ```
+
+`RemediationAcceptanceTest` is the milestone 2 acceptance test. It uses real bare git repos, the mock GitHub over
+HTTP, the local Maven runner and a mocked mail sender, so it needs `mvn` on PATH and Maven Central access, and is
+skipped without `mvn`. It asserts the ready PR, draft PR (compile failure) and blocker above, the commit statuses
+on the exact candidate SHAs, both reports, two sent emails without log content, and that a second run updates
+the same PRs. Unit tests cover the text-preserving POM editor (property, managed and transitive pins) and Maven log
+analysis.
+
+`GitHubAppAcceptanceTest` covers the GitHub App connection over real HTTP against the mock. It installs on
+selected repositories, which triggers a signed webhook, a sync and an automatic inventory (Maven resolved,
+non-Maven unsupported). It also checks:
+
+- tokens limited to one repository;
+- a push webhook leading to a new snapshot;
+- a missed push and a missed selection change, reconciled by "Sync now";
+- a bad signature (401) and a duplicate delivery;
+- GitHub sign-in for an allowed and a refused login;
+- a PR opened with the installation token;
+- deselecting and uninstalling.
+
+`GitHubAppAuthTest` checks GitHub's PKCS#1 key format, the RS256 app JWT, and the webhook signature against
+GitHub's documented example.
 
 `DetectionAcceptanceTest` is the milestone 1 acceptance test, run against real PostgreSQL with the OSV client
 talking HTTP to the mock. It covers: same commit, new advisory → one new finding with path and link;
@@ -86,7 +181,19 @@ Flyway migrates on start.
 
 ### Operators
 
-Until GitHub sign-in lands, operators are configured with encoded passwords:
+With the GitHub App's OAuth client configured (see below), operators use **Sign in with GitHub**. A GitHub user
+is let in when their login is listed, or, if `allow-installation-members` is true, when they can access at least
+one repository the app is installed on. Everyone else is refused.
+
+```yaml
+patchproof:
+  security:
+    github-logins: [alice, bob]          # case-insensitive
+    allow-installation-members: false
+```
+
+Password operators can be configured too, as a break-glass account or in place of GitHub sign-in. The login page
+shows whichever methods are configured:
 
 ```yaml
 patchproof:
@@ -98,6 +205,121 @@ patchproof:
 
 The dashboard uses a session cookie with SPA-style CSRF (`XSRF-TOKEN` cookie → `X-XSRF-TOKEN` header).
 
+### GitHub App (recommended)
+
+1. **Create the app.** In GitHub, go to *Settings → Developer settings → GitHub Apps → New GitHub App*. For an
+   organization, use *Organization settings → Developer settings*.
+   - **Homepage URL**: your PatchProof URL.
+   - **Callback URL**: `https://<patchproof>/login/oauth2/code/github`, for Sign in with GitHub. Leave
+     "Request user authorization during installation" off.
+   - **Setup URL** (optional): `https://<patchproof>/github`, with "Redirect on update" ticked, so that installing
+     brings people back to the GitHub page.
+   - **Webhook**: active. Set the URL to `https://<patchproof>/api/github/webhook` and use a long random secret
+     (`openssl rand -hex 32`).
+   - **Repository permissions**: *Contents* read and write (clone, push the candidate branch), *Pull requests*
+     read and write, *Commit statuses* read and write, *Metadata* read. No organization or account permissions.
+   - **Subscribe to events**: *Push* and *Repository*. Installation events are always sent.
+   - **Where can this app be installed**: *Only on this account*, unless several accounts will use it.
+2. **Credentials.** On the app's page:
+   - Note the **App ID**, **Client ID** and app **slug** (the last part of its URL).
+   - Generate a **client secret**.
+   - Generate a **private key** (`.pem`). Store the key as a secret file, not in the repository.
+3. **Configure PatchProof:**
+
+```yaml
+patchproof:
+  public-url: https://patchproof.example.com     # links in PRs, reports and email; the OAuth success redirect
+  github:
+    # api-url / web-url default to api.github.com / github.com (set them for GitHub Enterprise Server)
+    app:
+      id: ${PATCHPROOF_GITHUB_APP_ID}
+      slug: ${PATCHPROOF_GITHUB_APP_SLUG}
+      private-key-path: ${PATCHPROOF_GITHUB_APP_KEY_FILE}   # or private-key: (PEM text; PKCS#1 or PKCS#8)
+      webhook-secret: ${PATCHPROOF_GITHUB_WEBHOOK_SECRET}
+      client-id: ${PATCHPROOF_GITHUB_CLIENT_ID}             # client-id + client-secret enable Sign in with GitHub
+      client-secret: ${PATCHPROOF_GITHUB_CLIENT_SECRET}
+      sync-interval: 15m       # reconciliation with GitHub; also runs on start
+      refresh-inventory: true  # PatchProof resolves the Maven tree itself on default-branch pushes
+  security:
+    github-logins: [your-github-login]
+```
+
+4. **Install** the app from PatchProof's GitHub page (**Install the app**). Choose *Only select repositories* and
+   pick the repositories to watch. PatchProof syncs them within seconds.
+
+How PatchProof uses it:
+
+- **Tokens.** It signs a short-lived JWT (RS256, 9 minutes) with the private key, then exchanges it for an
+  installation token limited to one repository and to the four permissions above. Tokens are cached until five
+  minutes before their one-hour expiry. Nothing long-lived goes to git or to the build sandbox.
+- **Webhooks.** Every delivery's `X-Hub-Signature-256` is checked in constant time, and each
+  `X-GitHub-Delivery` is accepted once. Deliveries only queue durable jobs:
+  - installation and repository events trigger a sync;
+  - a push to the default branch triggers an inventory refresh at the exact commit.
+- **Sync.** It runs on start, every `sync-interval`, on webhooks and on **Sync now**, and reconciles missed
+  events:
+  - it adds newly selected repositories and disables ones that were removed (history is kept);
+  - it marks uninstalled installations;
+  - it queues a refresh when a default branch moved without a push webhook.
+- **Inventory.** It clones at the commit and runs `dependency:tree` in the sandbox. The Maven project is found
+  automatically: the root `pom.xml`, or else the shallowest one in a subfolder, such as `backend/` in a monorepo.
+  Inventory, POM edits and the build all run in that folder, and PRs show repository-relative paths. To
+  override the folder, use `PUT /api/repositories/{id}/settings` with `{"projectDir":"services/api"}` (`""` =
+  root, `null` = detect). A repository with no Maven project is marked unsupported.
+  **Check again** (`POST /api/repositories/{id}/inventory`) takes the inventory again at the current head. CI uploads (below) keep working and remain an option for builds that need
+  private registries.
+- **Local development.** GitHub cannot reach `localhost`. Use a tunnel (for example `cloudflared tunnel --url
+  http://localhost:8085`) and set the webhook URL to the tunnel. Missed deliveries are reconciled anyway, by the
+  periodic sync.
+
+### GitHub token (alternative)
+
+Repositories added by hand (not through the app) use one configured token with *Contents: write*,
+*Pull requests: write* and *Commit statuses: write*, for example a fine-grained PAT:
+
+```yaml
+patchproof:
+  github:
+    token: ${PATCHPROOF_GITHUB_TOKEN}
+```
+
+Clone URLs default to `https://github.com/<owner>/<name>.git`. Set a per-repository clone URL and build command
+when registering, or with `PUT /api/repositories/{id}/settings`. The token is passed to git per command as an
+HTTP header and never written to the working copy. `file://` clone URLs work only with
+`patchproof.github.allow-file-clone-urls=true` (demo).
+
+### Builds
+
+```yaml
+patchproof:
+  runner:
+    mode: docker                     # or local (trusted code only)
+    image: maven:3.9-eclipse-temurin-21
+    cpus: "2"
+    memory: 3g
+  remediation:
+    default-build-command: mvn -B -ntp verify
+    build-timeout: 20m
+```
+
+Repository code runs in a throwaway container. It sees only the working copy and a Maven cache volume, gets no
+credentials or host environment, and is limited in CPU, memory and processes. Clone and push happen outside the
+container.
+
+### Email
+
+```yaml
+spring:
+  mail: { host: smtp.example.com, port: 587, username: ..., password: ... }
+patchproof:
+  notifications:
+    recipients: [secops@example.com]
+    from: "PatchProof <patchproof@example.com>"
+```
+
+Delivery goes through the `email_outbox` table: one row per run and recipient, retried with backoff, with status
+and last error shown in the dashboard. Detection-only runs send nothing.
+
 ### CI inventory upload (Maven)
 
 1. Register the repository in the dashboard (**Add repository**) and copy the ingest token (shown once).
@@ -108,25 +330,37 @@ The dashboard uses a session cookie with SPA-style CSRF (`XSRF-TOKEN` cookie →
 Every default-branch push uploads the resolved tree of all modules (needs maven-dependency-plugin 3.7.0+, which
 the script invokes explicitly). Uploads for other refs are stored but do not replace the current inventory.
 
-## API (milestone 1)
+## API
 
 | Method | Path | Auth |
 |---|---|---|
 | POST | `/api/ingest/maven-tree` | `Bearer <ingest token>` |
-| GET/POST | `/api/repositories`, `POST /api/repositories/{id}/ingest-token` | operator |
+| GET/POST | `/api/repositories` (`cloneUrl`, `buildCommand` optional), `PUT /api/repositories/{id}/settings`, `POST /api/repositories/{id}/ingest-token` | operator |
 | GET | `/api/findings?repositoryId=&status=OPEN\|RESOLVED`, `/api/findings/{id}` | operator |
-| GET/POST | `/api/scans`, `GET /api/scans/{id}` | operator |
-| POST/GET | `/api/auth/login`, `/api/auth/logout`, `/api/auth/me`, `/api/auth/csrf` | — |
+| GET/POST | `/api/scans` (`{"repositoryIds":[…],"remediate":true}`), `GET /api/scans/{id}` | operator |
+| GET | `/api/scans/{id}/attempts`, `/api/scans/{id}/reports/{summary\|failures}`, `/api/attempts/{id}/log` | operator |
+| POST | `/api/attempts/{id}/retry` (failed or skipped attempts) | operator |
+| GET/POST | `/api/github/status`, `POST /api/github/sync`, `POST /api/repositories/{id}/inventory` | operator |
+| POST | `/api/github/webhook` | HMAC signature (`X-Hub-Signature-256`) |
+| GET | `/oauth2/authorization/github` (Sign in with GitHub), `/login/oauth2/code/github` (callback) | — |
+| POST/GET | `/api/auth/login`, `/api/auth/logout`, `/api/auth/me`, `/api/auth/csrf`, `/api/auth/providers` | — |
 
 ## Roadmap
 
 - [x] **M1 Detection**: Maven tree import, snapshots at exact commits, deduplicated OSV batch lookups with
       pagination, advisory/alias storage, finding classification, incomplete-scan safety, durable jobs, dashboard.
-- [ ] **M2 Manual remediation**: GitHub App (installation tokens, webhook verification, push-triggered refresh
-      and missed-event reconciliation), upgrade selection incl. transitive/BOM, isolated branch + build, PR,
-      reports, Mailpit email capture.
+- [x] **M2 Manual remediation (local)**: fixed-version selection with registry check, text-preserving POM
+      edits (literal, property, inherited-property override, managed pin for transitive dependencies),
+      re-resolve + OSV re-check, containerised build with failing-stage extraction and artifact digests, ready or
+      draft PR with commit status on the candidate SHA, blockers, run and failure reports, email outbox, retry,
+      dashboard, mock GitHub.
+- [x] **GitHub App**: app JWT and repository-scoped installation tokens, signed webhooks with delivery dedupe,
+      installation and repository sync with reconciliation, automatic sandboxed inventory on default-branch
+      pushes, Sign in with GitHub, dashboard GitHub page, mock app for demo and tests.
+- [ ] **Live GitHub run** against a real test repository and app.
 - [ ] **M3 Scheduled & continuous** triggers, advisory polling, cross-trigger dedup.
 - [ ] **M4 AI repair loop & cross-service integration tests.**
 - [ ] **M5 npm and Python adapters**, mixed-repo runs, resume after restart.
 
-Not in M1 yet: the `github_installation` table exists but nothing fills it; build-SBOM association is deferred.
+Still open: parent/BOM bumps (instead of managed pins) and
+release-note evidence are not implemented; build-SBOM association is deferred.

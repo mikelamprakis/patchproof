@@ -7,9 +7,16 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 
 @ConfigurationProperties("patchproof")
 public record PatchProofProperties(
+        @DefaultValue("http://localhost:5173") String publicUrl,
+        @DefaultValue("../.work") String workDir,
         @DefaultValue Osv osv,
         @DefaultValue Jobs jobs,
         @DefaultValue Security security,
+        @DefaultValue Remediation remediation,
+        @DefaultValue Runner runner,
+        @DefaultValue GitHub github,
+        @DefaultValue Registry registry,
+        @DefaultValue Notifications notifications,
         @DefaultValue Demo demo) {
 
     /** OSV API client. Point base-url at the demo mock to replay recorded fixtures. */
@@ -26,16 +33,88 @@ public record PatchProofProperties(
             @DefaultValue("10m") Duration lease,
             @DefaultValue("5s") Duration retryBaseDelay) {}
 
-    public record Security(@DefaultValue List<Operator> operators) {}
+    /**
+     * Who may sign in. Password operators come from {@code operators}. With the GitHub App configured, GitHub
+     * users can sign in when their login is in {@code githubLogins}, or, with {@code allowInstallationMembers},
+     * when they can access at least one repository the app is installed on.
+     */
+    public record Security(
+            @DefaultValue List<Operator> operators,
+            @DefaultValue List<String> githubLogins,
+            @DefaultValue("false") boolean allowInstallationMembers) {}
 
     /** Password must be a Spring encoded value such as {bcrypt}$2y$10$... */
     public record Operator(String username, String password) {}
 
-    public record Demo(@DefaultValue MockOsv mockOsv) {}
+    public record Remediation(
+            @DefaultValue("patchproof/security-upgrades") String branch,
+            @DefaultValue("mvn -B -ntp verify") String defaultBuildCommand,
+            @DefaultValue("20m") Duration buildTimeout,
+            @DefaultValue("10m") Duration resolveTimeout,
+            @DefaultValue("PatchProof") String commitAuthorName,
+            @DefaultValue("patchproof@users.noreply.local") String commitAuthorEmail) {}
+
+    /**
+     * Where repository code runs (dependency resolution and builds). "docker" runs each step in a throwaway
+     * container with no credentials and CPU/memory limits; "local" runs Maven directly (tests, trusted repos).
+     */
+    public record Runner(
+            @DefaultValue("docker") String mode,
+            @DefaultValue("maven:3.9-eclipse-temurin-21") String image,
+            @DefaultValue("patchproof-maven-cache") String cacheVolume,
+            @DefaultValue("2") String cpus,
+            @DefaultValue("3g") String memory) {}
+
+    /** GitHub REST/GraphQL endpoints. The demo points them at the in-app mock. */
+    public record GitHub(
+            @DefaultValue("https://api.github.com") String apiUrl,
+            @DefaultValue("https://github.com") String webUrl,
+            String token,
+            @DefaultValue("false") boolean allowFileCloneUrls,
+            @DefaultValue App app) {}
+
+    /**
+     * The PatchProof GitHub App. With {@code id} and a private key set, PatchProof uses short-lived installation
+     * tokens, syncs the repositories selected in each installation, and accepts webhooks signed with
+     * {@code webhookSecret}. {@code clientId}/{@code clientSecret} enable "Sign in with GitHub".
+     */
+    public record App(
+            String id,
+            String slug,                       // github.com/apps/<slug>, for the install link
+            String privateKeyPath,             // PEM file downloaded from the app settings
+            String privateKey,                 // or the PEM itself (e.g. from a secret store)
+            String webhookSecret,
+            String clientId,
+            String clientSecret,
+            @DefaultValue("15m") Duration syncInterval,
+            @DefaultValue("true") boolean refreshInventory) {
+
+        public boolean configured() {
+            return id != null && !id.isBlank()
+                    && ((privateKeyPath != null && !privateKeyPath.isBlank()) || (privateKey != null && !privateKey.isBlank()));
+        }
+
+        public boolean signInConfigured() {
+            return clientId != null && !clientId.isBlank() && clientSecret != null && !clientSecret.isBlank();
+        }
+    }
+
+    public record Registry(@DefaultValue("https://repo1.maven.org/maven2") String mavenUrl) {}
+
+    public record Notifications(
+            @DefaultValue List<String> recipients,
+            @DefaultValue("PatchProof <patchproof@localhost>") String from) {}
+
+    public record Demo(@DefaultValue MockOsv mockOsv, @DefaultValue MockGitHub mockGithub) {}
 
     public record MockOsv(
             @DefaultValue("false") boolean enabled,
             @DefaultValue("../demo/osv-fixtures") String fixturesDir,
             @DefaultValue("day1") String scenario,
             @DefaultValue("1") int pageSize) {}
+
+    /** Local stand-in for GitHub: bare git repositories on disk plus a minimal pull request API. */
+    public record MockGitHub(
+            @DefaultValue("false") boolean enabled,
+            @DefaultValue("../demo/.local-git") String gitRoot) {}
 }

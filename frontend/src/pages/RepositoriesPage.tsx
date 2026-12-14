@@ -1,18 +1,23 @@
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { Bug, GitBranch, Play, Plus, Wrench, ClockCounterClockwise, Copy } from "@phosphor-icons/react";
+import { Bug, CircleNotch, FolderSimple, GitBranch, GithubLogo, Play, Plus, Wrench, ClockCounterClockwise, Copy } from "@phosphor-icons/react";
 import { api, type Repository } from "../api";
 import { ErrorAlert, SkeletonRows, StatusBadge, relativeTime, shortSha, useLoad } from "../components/ui";
 
 export function RepositoriesPage() {
   const navigate = useNavigate();
-  const { data: repos, error, refresh } = useLoad(api.repositories, []);
+  const { data: repos, error, refresh } = useLoad(api.repositories, [], (rs) =>
+    rs.some((r) => r.inventoryStatus === "QUEUED" || r.inventoryStatus === "RESOLVING"));
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [starting, setStarting] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [showRegister, setShowRegister] = useState(false);
+  const [remediate, setRemediate] = useState(true);
 
   const scannable = (repos ?? []).filter((r) => r.enabled && r.snapshotId);
+  const removed = (repos ?? []).filter((r) => r.removedAt);
+  const [showRemoved, setShowRemoved] = useState(false);
+  const visible = (repos ?? []).filter((r) => showRemoved || !r.removedAt);
   const totalOpen = (repos ?? []).reduce((n, r) => n + r.openFindings, 0);
   const totalFixable = (repos ?? []).reduce((n, r) => n + r.fixableFindings, 0);
   const lastScan = (repos ?? []).map((r) => r.lastScannedAt).filter(Boolean).sort().at(-1) ?? null;
@@ -31,7 +36,7 @@ export function RepositoriesPage() {
     setActionError(null);
     try {
       const ids = selected.size > 0 ? [...selected] : scannable.map((r) => r.id);
-      const run = await api.startScan(ids);
+      const run = await api.startScan(ids, remediate);
       navigate(`/scans/${run.id}`);
     } catch (e) {
       setActionError(e instanceof Error ? e.message : String(e));
@@ -50,9 +55,13 @@ export function RepositoriesPage() {
           <button className="btn" onClick={() => setShowRegister((v) => !v)} aria-expanded={showRegister}>
             <Plus size={18} aria-hidden /> Add repository
           </button>
+          <label className="toggle" title="After detection, patch, verify and build each repository and open upgrade PRs">
+            <input type="checkbox" checked={remediate} onChange={(e) => setRemediate(e.target.checked)} />
+            Prepare upgrade PRs
+          </label>
           <button className="btn btn-primary" onClick={startScan} disabled={starting || scannable.length === 0}>
             <Play size={18} weight="fill" aria-hidden />
-            {starting ? "Starting…" : selected.size > 0 ? `Scan ${selected.size} selected` : "Scan all"}
+            {starting ? "Starting…" : `Run now${selected.size > 0 ? ` (${selected.size} selected)` : " (all)"}`}
           </button>
         </div>
       </div>
@@ -73,14 +82,27 @@ export function RepositoriesPage() {
       <section className="card" aria-labelledby="repo-table">
         <div className="card-head">
           <h2 id="repo-table">Inventory</h2>
-          <span className="subtle">Select repositories to scan only those.</span>
+          <span className="subtle">
+            Select repositories to run only those.
+            {removed.length > 0 && (
+              <>
+                {" "}
+                <button className="link-btn" onClick={() => setShowRemoved((v) => !v)} aria-pressed={showRemoved}>
+                  {showRemoved ? "Hide" : "Show"} {removed.length} removed from GitHub
+                </button>
+              </>
+            )}
+          </span>
         </div>
         {error && <div className="card-body"><ErrorAlert message={error} onRetry={refresh} /></div>}
         {!repos && !error && <SkeletonRows />}
         {repos && repos.length === 0 && (
           <div className="empty">
             <GitBranch size={32} aria-hidden />
-            <p>No repositories yet. Add one, then upload its dependency tree from CI.</p>
+            <p>
+              No repositories yet. <Link to="/github">Install the GitHub App</Link> on the repositories to watch, or add
+              one by hand and upload its dependency tree from CI.
+            </p>
           </div>
         )}
         {repos && repos.length > 0 && (
@@ -100,8 +122,8 @@ export function RepositoriesPage() {
                 </tr>
               </thead>
               <tbody>
-                {repos.map((r) => (
-                  <RepoRow key={r.id} repo={r} checked={selected.has(r.id)} onToggle={() => toggle(r.id)} />
+                {visible.map((r) => (
+                  <RepoRow key={r.id} repo={r} checked={selected.has(r.id)} onToggle={() => toggle(r.id)} onChanged={refresh} />
                 ))}
               </tbody>
             </table>
@@ -112,27 +134,42 @@ export function RepositoriesPage() {
   );
 }
 
-function RepoRow({ repo, checked, onToggle }: { repo: Repository; checked: boolean; onToggle: () => void }) {
+function RepoRow({ repo, checked, onToggle, onChanged }: {
+  repo: Repository; checked: boolean; onToggle: () => void; onChanged: () => void;
+}) {
   const canScan = repo.enabled && !!repo.snapshotId;
   return (
-    <tr>
+    <tr className={repo.removedAt ? "removed" : undefined}>
       <td className="check">
         <input type="checkbox" checked={checked} onChange={onToggle} disabled={!canScan}
           aria-label={`Select ${repo.fullName}`} />
       </td>
       <td>
         <div style={{ fontWeight: 500 }} className="wrap-anywhere">{repo.fullName}</div>
-        <div className="subtle">{repo.defaultBranch}</div>
+        <div className="subtle row" style={{ gap: 6 }}>
+          {repo.defaultBranch}
+          {repo.removedAt ? (
+            <span className="badge outline">Removed from app</span>
+          ) : repo.source === "GITHUB_APP" ? (
+            <span className="badge outline" title="Connected through the PatchProof GitHub App">
+              <GithubLogo aria-hidden /> App
+            </span>
+          ) : null}
+          {repo.effectiveProjectDir && (
+            <span className="badge outline" title={`Maven project in ${repo.effectiveProjectDir}/${repo.projectDir == null ? " (detected)" : ""}`}>
+              <FolderSimple aria-hidden /> {repo.effectiveProjectDir}/
+            </span>
+          )}
+        </div>
       </td>
       <td>
-        {repo.commitSha ? (
+        {repo.commitSha && (
           <>
             <code title={repo.commitSha}>{shortSha(repo.commitSha)}</code>
             <div className="subtle">imported {relativeTime(repo.importedAt)}</div>
           </>
-        ) : (
-          <span className="subtle">Waiting for CI upload</span>
         )}
+        <InventoryState repo={repo} onChanged={onChanged} />
       </td>
       <td className="hide-sm num">
         {repo.packageCount ?? "—"}
@@ -160,6 +197,58 @@ function RepoRow({ repo, checked, onToggle }: { repo: Repository; checked: boole
   );
 }
 
+/** What PatchProof's own inventory job is doing (GitHub App repositories), or that a CI upload is awaited. */
+function InventoryState({ repo, onChanged }: { repo: Repository; onChanged: () => void }) {
+  switch (repo.inventoryStatus) {
+    case "QUEUED":
+    case "RESOLVING":
+      return (
+        <div className="subtle row" style={{ gap: 4 }}>
+          <CircleNotch className="spin" aria-hidden /> {repo.inventoryStatus === "QUEUED" ? "Inventory queued" : "Resolving dependencies…"}
+        </div>
+      );
+    case "FAILED":
+    case "UNSUPPORTED":
+      return (
+        <div className="inv-note">
+          <span className={`badge ${repo.inventoryStatus === "FAILED" ? "fail" : "outline"}`}>
+            {repo.inventoryStatus === "FAILED" ? "Inventory failed" : "Not a Maven build"}
+          </span>
+          {repo.inventoryNote && <div className="subtle">{repo.inventoryNote}</div>}
+          {repo.source === "GITHUB_APP" && !repo.removedAt && <RecheckButton repo={repo} onQueued={onChanged} />}
+        </div>
+      );
+    default:
+      return repo.commitSha ? null : <span className="subtle">Waiting for CI upload</span>;
+  }
+}
+
+/** Takes an app repository's inventory again at its current head (after a fix or a project-folder change). */
+function RecheckButton({ repo, onQueued }: { repo: Repository; onQueued: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const recheck = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.refreshInventory(repo.id);
+      onQueued();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div>
+      <button className="link-btn" onClick={recheck} disabled={busy} aria-label={`Check ${repo.fullName} again`}>
+        {busy ? "Queuing…" : "Check again"}
+      </button>
+      {error && <div className="subtle" role="alert">{error}</div>}
+    </div>
+  );
+}
+
 function Kpi({ icon, label, value, loading }: { icon: React.ReactNode; label: string; value?: number; loading?: boolean }) {
   return (
     <div className="card kpi">
@@ -172,6 +261,8 @@ function Kpi({ icon, label, value, loading }: { icon: React.ReactNode; label: st
 function RegisterRepository({ onRegistered }: { onRegistered: () => void }) {
   const [fullName, setFullName] = useState("");
   const [branch, setBranch] = useState("main");
+  const [cloneUrl, setCloneUrl] = useState("");
+  const [buildCommand, setBuildCommand] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [token, setToken] = useState<{ repo: string; token: string } | null>(null);
@@ -182,7 +273,12 @@ function RegisterRepository({ onRegistered }: { onRegistered: () => void }) {
     setBusy(true);
     setError(null);
     try {
-      const res = await api.registerRepository(fullName.trim(), branch.trim());
+      const res = await api.registerRepository({
+        fullName: fullName.trim(),
+        defaultBranch: branch.trim(),
+        cloneUrl: cloneUrl.trim() || undefined,
+        buildCommand: buildCommand.trim() || undefined,
+      });
       setToken({ repo: res.repository.fullName, token: res.ingestToken });
       setFullName("");
       onRegistered();
@@ -224,6 +320,18 @@ function RegisterRepository({ onRegistered }: { onRegistered: () => void }) {
               Default branch
               <input type="text" value={branch} onChange={(e) => setBranch(e.target.value)} />
               <span className="field-help">&nbsp;</span>
+            </label>
+            <label className="field" style={{ flex: "1 1 260px" }}>
+              Clone URL <span className="field-help">(optional)</span>
+              <input type="text" placeholder="https://github.com/owner/name.git" value={cloneUrl}
+                onChange={(e) => setCloneUrl(e.target.value)} aria-describedby="clone-help" />
+              <span id="clone-help" className="field-help">Defaults to the GitHub URL. No credentials in the URL.</span>
+            </label>
+            <label className="field" style={{ flex: "1 1 220px" }}>
+              Build command <span className="field-help">(optional)</span>
+              <input type="text" placeholder="mvn -B -ntp verify" value={buildCommand}
+                onChange={(e) => setBuildCommand(e.target.value)} aria-describedby="build-help" />
+              <span id="build-help" className="field-help">Runs in an isolated container, no shell.</span>
             </label>
             <button className="btn btn-primary" type="submit" disabled={busy || !fullName.trim()} style={{ marginBottom: 26 }}>
               {busy ? "Adding…" : "Add"}

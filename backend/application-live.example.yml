@@ -1,0 +1,28 @@
+# Live GitHub App settings. Copy to backend/config/application-live.yml (git-ignored; Spring Boot reads ./config/
+# automatically when started from backend/), fill in your values, then run:
+#   cd backend && mvn spring-boot:run -Dspring-boot.run.profiles=live
+# The client secret and the private key are secrets: never commit them.
+spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5434/patchproof_live   # separate from the demo database
+  mail:
+    host: localhost
+    port: 1025                         # Mailpit captures email locally (http://localhost:8025)
+
+patchproof:
+  public-url: http://localhost:5173
+  github:
+    app:
+      id: "<app id>"
+      slug: <app slug>                 # github.com/apps/<slug>
+      private-key-path: ${user.home}/.patchproof/github-app.pem
+      client-id: <client id>
+      client-secret: PASTE_CLIENT_SECRET_HERE
+      webhook-secret:                  # empty while the webhook is inactive; periodic sync catches up instead
+      sync-interval: 5m
+  security:
+    github-logins: [<your github login>]
+  notifications:
+    recipients: [you@patchproof.local] # Mailpit accepts any address
+  runner:
+    mode: docker

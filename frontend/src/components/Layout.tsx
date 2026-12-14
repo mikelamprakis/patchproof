@@ -1,6 +1,6 @@
 import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { useEffect, useRef } from "react";
-import { Bug, ClockCounterClockwise, GitBranch, SignOut, ShieldCheck } from "@phosphor-icons/react";
+import { Bug, ClockCounterClockwise, GitBranch, GithubLogo, SignOut, ShieldCheck } from "@phosphor-icons/react";
 
 export function Layout({ username, onSignOut }: { username: string; onSignOut: () => void }) {
   const mainRef = useRef<HTMLElement>(null);
@@ -35,6 +35,10 @@ export function Layout({ username, onSignOut }: { username: string; onSignOut: (
           <NavLink to="/scans">
             <ClockCounterClockwise size={20} aria-hidden />
             <span>Scan runs</span>
+          </NavLink>
+          <NavLink to="/github">
+            <GithubLogo size={20} aria-hidden />
+            <span>GitHub</span>
           </NavLink>
         </nav>
         <div className="sidebar-foot">

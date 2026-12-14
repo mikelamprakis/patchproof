@@ -1,5 +1,6 @@
 package dev.patchproof.config;
 
+import dev.patchproof.github.GitHubSignIn;
 import java.util.ArrayList;
 import java.util.List;
 import org.slf4j.Logger;
@@ -9,6 +10,8 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.core.userdetails.User;
+import org.springframework.security.oauth2.client.registration.InMemoryClientRegistrationRepository;
+import org.springframework.security.oauth2.core.OAuth2AuthenticationException;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.crypto.factory.PasswordEncoderFactories;
@@ -20,7 +23,7 @@ import org.springframework.security.web.authentication.HttpStatusEntryPoint;
 /**
  * Operators sign in with a session cookie (form login at /api/auth/login) and send the XSRF-TOKEN cookie back as
  * the X-XSRF-TOKEN header. CI uploads (/api/ingest) authenticate with a per-repository token instead.
- * The GitHub App OAuth sign-in replaces the configured operator list in a later milestone.
+ * With the GitHub App's OAuth client configured, operators can also "Sign in with GitHub" (see GitHubSignIn).
  */
 @Configuration
 public class SecurityConfig {
@@ -28,14 +31,25 @@ public class SecurityConfig {
     private static final Logger log = LoggerFactory.getLogger(SecurityConfig.class);
 
     @Bean
-    SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
+    SecurityFilterChain filterChain(HttpSecurity http, PatchProofProperties properties) throws Exception {
+        if (properties.github().app().signInConfigured()) {
+            String home = properties.publicUrl();
+            http.oauth2Login(oauth -> oauth
+                    .clientRegistrationRepository(new InMemoryClientRegistrationRepository(
+                            GitHubSignIn.registration(properties)))
+                    .userInfoEndpoint(user -> user.userService(new GitHubSignIn(properties)))
+                    .successHandler((req, res, a) -> res.sendRedirect(home + "/"))
+                    .failureHandler((req, res, e) -> res.sendRedirect(home + "/?signin="
+                            + (e instanceof OAuth2AuthenticationException o
+                                    && GitHubSignIn.DENIED.equals(o.getError().getErrorCode()) ? "denied" : "failed"))));
+        }
         http
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers("/api/ingest/**", "/mock-osv/**", "/api/auth/csrf",
-                                "/actuator/health").permitAll()
+                        .requestMatchers("/api/ingest/**", "/api/github/webhook", "/mock-osv/**", "/mock-github/**",
+                                "/api/auth/csrf", "/api/auth/providers", "/actuator/health").permitAll()
                         .requestMatchers("/api/**", "/actuator/**").authenticated()
                         .anyRequest().permitAll())
-                .csrf(csrf -> csrf.spa().ignoringRequestMatchers("/api/ingest/**", "/mock-osv/**"))
+                .csrf(csrf -> csrf.spa().ignoringRequestMatchers("/api/ingest/**", "/api/github/webhook", "/mock-osv/**", "/mock-github/**"))
                 .formLogin(form -> form
                         .loginProcessingUrl("/api/auth/login")
                         .successHandler((req, res, a) -> res.setStatus(HttpStatus.NO_CONTENT.value()))
@@ -63,8 +77,9 @@ public class SecurityConfig {
             }
             users.add(User.withUsername(op.username()).password(op.password()).roles("OPERATOR").build());
         }
-        if (users.isEmpty()) {
-            log.warn("No operators configured (patchproof.security.operators); nobody can sign in to the dashboard");
+        if (users.isEmpty() && !properties.github().app().signInConfigured()) {
+            log.warn("No operators configured (patchproof.security.operators) and no GitHub sign-in; "
+                    + "nobody can sign in to the dashboard");
         }
         return new InMemoryUserDetailsManager(users);
     }

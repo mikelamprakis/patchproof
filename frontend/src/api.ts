@@ -44,6 +44,8 @@ export type Repository = {
   fullName: string;
   defaultBranch: string;
   enabled: boolean;
+  cloneUrl: string | null;
+  buildCommand: string | null;
   snapshotId: number | null;
   commitSha: string | null;
   ref: string | null;
@@ -55,6 +57,50 @@ export type Repository = {
   lastScanStatus: string | null;
   lastScannedAt: string | null;
   lastScanId: number | null;
+  source: "MANUAL" | "GITHUB_APP";
+  removedAt: string | null;
+  inventoryStatus: "QUEUED" | "RESOLVING" | "OK" | "FAILED" | "UNSUPPORTED" | null;
+  inventoryNote: string | null;
+  inventoryCheckedAt: string | null;
+  projectDir: string | null;
+  effectiveProjectDir: string;
+};
+
+export type GitHubInstallation = {
+  id: number;
+  accountLogin: string;
+  accountType: string;
+  repositorySelection: string;
+  suspendedAt: string | null;
+  deletedAt: string | null;
+  syncedAt: string | null;
+  createdAt: string;
+  repositoryCount: number;
+  configureUrl: string;
+};
+
+export type WebhookDelivery = {
+  deliveryId: string;
+  event: string;
+  action: string | null;
+  repository: string | null;
+  status: "RECEIVED" | "QUEUED" | "IGNORED";
+  note: string | null;
+  receivedAt: string;
+};
+
+export type GitHubStatus = {
+  appConfigured: boolean;
+  appId: string | null;
+  slug: string | null;
+  webhooksConfigured: boolean;
+  signInConfigured: boolean;
+  webUrl: string;
+  webhookUrl: string;
+  installUrl: string | null;
+  syncInterval: string;
+  installations: GitHubInstallation[];
+  deliveries: WebhookDelivery[];
 };
 
 export type ScanRepo = {
@@ -81,8 +127,88 @@ export type ScanRun = {
   packagesTotal: number | null;
   packagesFailed: number | null;
   error: string | null;
+  remediate: boolean;
   repositories: ScanRepo[] | null;
+  attempts: AttemptSummary[] | null;
+  reports: ("SUMMARY" | "FAILURES")[] | null;
+  emails: EmailDelivery[] | null;
 };
+
+export type Outcome = "PR_READY" | "PR_DRAFT" | "BLOCKED" | "NO_ACTION" | "SKIPPED" | "FAILED";
+
+export type AttemptSummary = {
+  id: number;
+  repositoryId: number;
+  status: string;
+  outcome: Outcome | null;
+  error: string | null;
+  prUrl: string | null;
+  prNumber: number | null;
+  prDraft: boolean | null;
+};
+
+export type EmailDelivery = { recipient: string; status: "PENDING" | "SENT" | "FAILED"; attempts: number; sentAt: string | null; lastError: string | null };
+
+export type Evidence = { label: string; url: string };
+export type Change = {
+  packageName: string;
+  fromVersion: string;
+  toVersion: string;
+  strategy: "VERSION_LITERAL" | "VERSION_PROPERTY" | "PROPERTY_OVERRIDE" | "MANAGED_PIN";
+  file: string;
+  detail: string;
+  introducedVia: string[];
+  advisories: string[];
+  aliases: string[];
+  paths: string[][];
+  evidence: Evidence[];
+};
+export type Blocker = { packageName: string; version: string; advisories: string[]; aliases: string[]; reason: string; evidence: Evidence[] };
+export type Verification = {
+  resolved: boolean;
+  targetedCleared: boolean;
+  stillPresent: string[];
+  remainingAdvisories: string[];
+  introducedFindings: string[];
+  osvComplete: boolean;
+  note: string | null;
+};
+export type Build = {
+  status: "PASSED" | "FAILED" | "TIMED_OUT" | "NOT_RUN";
+  command: string;
+  runner: string;
+  failedStage: string | null;
+  durationMs: number;
+  errorExcerpt: string[];
+  artifacts: { path: string; sha256: string; bytes: number }[];
+  note: string | null;
+};
+
+export type Attempt = {
+  id: number;
+  repositoryId: number;
+  repository: string;
+  status: "PENDING" | "PLANNING" | "PATCHING" | "RESOLVING" | "BUILDING" | "PUBLISHING" | "DONE";
+  outcome: Outcome | null;
+  baseCommit: string | null;
+  branch: string | null;
+  patchCommit: string | null;
+  plan: { changes: Change[]; blockers: Blocker[] } | null;
+  verification: Verification | null;
+  build: Build | null;
+  error: string | null;
+  attempts: number;
+  createdAt: string;
+  startedAt: string | null;
+  completedAt: string | null;
+  hasLog: boolean;
+  prNumber: number | null;
+  prUrl: string | null;
+  prDraft: boolean | null;
+  prHeadSha: string | null;
+};
+
+export type Report = { kind: "SUMMARY" | "FAILURES"; markdown: string; html: string; createdAt: string };
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
@@ -128,6 +254,10 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 
 export const api = {
   me: () => request<{ username: string }>("GET", "/api/auth/me"),
+  providers: () => request<{ password: boolean; github: boolean }>("GET", "/api/auth/providers"),
+  githubStatus: () => request<GitHubStatus>("GET", "/api/github/status"),
+  refreshInventory: (id: number) => request<{ queued: boolean }>("POST", `/api/repositories/${id}/inventory`),
+  githubSync: () => request<{ queued: boolean }>("POST", "/api/github/sync"),
   async login(username: string, password: string): Promise<void> {
     await fetch("/api/auth/csrf", { credentials: "same-origin" });
     const res = await fetch("/api/auth/login", {
@@ -142,11 +272,8 @@ export const api = {
   },
   logout: () => request<void>("POST", "/api/auth/logout"),
   repositories: () => request<Repository[]>("GET", "/api/repositories"),
-  registerRepository: (fullName: string, defaultBranch: string) =>
-    request<{ repository: { id: number; fullName: string }; ingestToken: string }>("POST", "/api/repositories", {
-      fullName,
-      defaultBranch,
-    }),
+  registerRepository: (r: { fullName: string; defaultBranch: string; cloneUrl?: string; buildCommand?: string }) =>
+    request<{ repository: { id: number; fullName: string }; ingestToken: string }>("POST", "/api/repositories", r),
   findings: (params: { repositoryId?: string; status?: string }) => {
     const q = new URLSearchParams();
     if (params.repositoryId) q.set("repositoryId", params.repositoryId);
@@ -156,5 +283,9 @@ export const api = {
   finding: (id: string) => request<FindingDetail>("GET", `/api/findings/${id}`),
   scans: () => request<ScanRun[]>("GET", "/api/scans"),
   scan: (id: string) => request<ScanRun>("GET", `/api/scans/${id}`),
-  startScan: (repositoryIds: number[]) => request<ScanRun>("POST", "/api/scans", { repositoryIds }),
+  startScan: (repositoryIds: number[], remediate: boolean) =>
+    request<ScanRun>("POST", "/api/scans", { repositoryIds, remediate }),
+  attempts: (runId: string) => request<Attempt[]>("GET", `/api/scans/${runId}/attempts`),
+  retryAttempt: (id: number) => request<{ scanRunId: number }>("POST", `/api/attempts/${id}/retry`),
+  report: (runId: string, kind: string) => request<Report>("GET", `/api/scans/${runId}/reports/${kind}`),
 };

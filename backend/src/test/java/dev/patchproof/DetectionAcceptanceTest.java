@@ -62,6 +62,7 @@ class DetectionAcceptanceTest {
         registry.add("patchproof.osv.base-url", () -> "http://localhost:" + port + "/mock-osv");
         registry.add("patchproof.osv.retry-backoff", () -> "10ms");
         registry.add("patchproof.jobs.worker-enabled", () -> "false");
+        registry.add("patchproof.github.app.id", () -> "");   // no GitHub App sync in this test
     }
 
     private static final String COMMIT_A = "a".repeat(40);
@@ -81,7 +82,8 @@ class DetectionAcceptanceTest {
     @BeforeEach
     void reset() throws Exception {
         jdbc.sql("""
-                TRUNCATE finding_event, finding_occurrence, finding, scan_repo, scan_run, job, osv_lookup,
+                TRUNCATE email_outbox, run_report, pull_request, remediation_attempt,
+                         finding_event, finding_occurrence, finding, scan_repo, scan_run, job, osv_lookup,
                          advisory_alias, advisory_affected, advisory, snapshot_package, snapshot_module,
                          dependency_snapshot, repository, github_installation RESTART IDENTITY CASCADE""").update();
         mockOsv.useScenario("day1");

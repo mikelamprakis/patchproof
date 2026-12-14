@@ -41,6 +41,12 @@ public class SnapshotService {
      */
     @Transactional
     public ImportResult importMaven(Repo repo, String commitSha, String ref, List<JsonNode> moduleTrees) {
+        return importMaven(repo, commitSha, ref, moduleTrees, "CI_UPLOAD");
+    }
+
+    /** @param source CI_UPLOAD (pushed by the repository's CI) or PATCHPROOF (resolved by PatchProof itself) */
+    @Transactional
+    public ImportResult importMaven(Repo repo, String commitSha, String ref, List<JsonNode> moduleTrees, String source) {
         String sha = commitSha == null ? "" : commitSha.trim().toLowerCase();
         if (!COMMIT.matcher(sha).matches()) {
             throw new InvalidInventoryException("commitSha must be a full 40 or 64 character hex commit id");
@@ -63,9 +69,9 @@ public class SnapshotService {
         long snapshotId = jdbc.sql("""
                         INSERT INTO dependency_snapshot
                             (repository_id, ecosystem, commit_sha, ref, source, content_hash, module_count, package_count)
-                        VALUES (:repo, :eco, :sha, :ref, 'CI_UPLOAD', :hash, :modules, :packages)
+                        VALUES (:repo, :eco, :sha, :ref, :source, :hash, :modules, :packages)
                         RETURNING id""")
-                .param("repo", repo.id()).param("eco", MavenTreeParser.ECOSYSTEM).param("sha", sha)
+                .param("source", source).param("repo", repo.id()).param("eco", MavenTreeParser.ECOSYSTEM).param("sha", sha)
                 .param("ref", normalizedRef).param("hash", hash).param("modules", modules.size())
                 .param("packages", packageCount).query(Long.class).single();
 

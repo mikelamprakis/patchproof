@@ -8,3 +8,6 @@ dist/
 .vscode/
 .CLAUDE.md
 *.tsbuildinfo
+.work/
+demo/.local-git/
+backend/config/

@@ -26,6 +26,12 @@ public class ScanService {
      */
     @Transactional
     public long request(String trigger, List<Long> repositoryIds, String requestedBy) {
+        return request(trigger, repositoryIds, requestedBy, false);
+    }
+
+    /** With remediate, detection is followed by one patch attempt per repository, reports and the operator email. */
+    @Transactional
+    public long request(String trigger, List<Long> repositoryIds, String requestedBy, boolean remediate) {
         boolean all = repositoryIds == null || repositoryIds.isEmpty();
         var repos = jdbc.sql("""
                         SELECT id, current_snapshot_id FROM repository
@@ -39,8 +45,9 @@ public class ScanService {
             throw new IllegalArgumentException("no enabled repositories to scan");
         }
         long runId = jdbc.sql("""
-                        INSERT INTO scan_run (trigger, status, requested_by) VALUES (:t, 'QUEUED', :by) RETURNING id""")
-                .param("t", trigger).param("by", requestedBy).query(Long.class).single();
+                        INSERT INTO scan_run (trigger, status, requested_by, remediate)
+                        VALUES (:t, 'QUEUED', :by, :remediate) RETURNING id""")
+                .param("t", trigger).param("by", requestedBy).param("remediate", remediate).query(Long.class).single();
         for (long[] r : repos) {
             boolean hasSnapshot = r[1] > 0;
             jdbc.sql("""

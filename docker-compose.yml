@@ -15,5 +15,11 @@ services:
       interval: 2s
       retries: 30
 
+  mailpit:
+    image: axllent/mailpit
+    ports:
+      - "1025:1025"   # SMTP
+      - "8025:8025"   # web UI
+
 volumes:
   patchproof-db:

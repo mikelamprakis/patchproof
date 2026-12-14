@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { ShieldCheck } from "@phosphor-icons/react";
+import { useEffect, useState } from "react";
+import { GithubLogo, ShieldCheck } from "@phosphor-icons/react";
 import { api } from "../api";
 import { ErrorAlert } from "../components/ui";
 
@@ -7,7 +7,13 @@ export function LoginPage({ onSignedIn }: { onSignedIn: (username: string) => vo
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(() => signInMessage());
+  const [providers, setProviders] = useState({ password: true, github: false });
+
+  useEffect(() => {
+    api.providers().then(setProviders).catch(() => undefined);
+    if (new URLSearchParams(location.search).has("signin")) history.replaceState(null, "", location.pathname);
+  }, []);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -35,8 +41,18 @@ export function LoginPage({ onSignedIn }: { onSignedIn: (username: string) => vo
         <p className="muted" style={{ marginTop: 8 }}>
           Sign in to review dependency findings and scan runs.
         </p>
+        {error && <ErrorAlert message={error} />}
+        {providers.github && (
+          <>
+            {/* A full-page navigation: the OAuth dance runs through GitHub and comes back signed in. */}
+            <a className="btn btn-github" href="/oauth2/authorization/github">
+              <GithubLogo size={20} weight="fill" aria-hidden /> Sign in with GitHub
+            </a>
+            {providers.password && <div className="divider"><span>or with a password</span></div>}
+          </>
+        )}
+        {providers.password && (
         <form onSubmit={submit} noValidate>
-          {error && <ErrorAlert message={error} />}
           <label className="field">
             Username
             <input type="text" name="username" autoComplete="username" required value={username}
@@ -51,7 +67,16 @@ export function LoginPage({ onSignedIn }: { onSignedIn: (username: string) => vo
             {busy ? "Signing in…" : "Sign in"}
           </button>
         </form>
+        )}
       </div>
     </div>
   );
+}
+
+/** The reason a GitHub sign-in came back unsuccessful (?signin=denied|failed). */
+function signInMessage(): string | null {
+  const reason = new URLSearchParams(location.search).get("signin");
+  if (reason === "denied") return "That GitHub account is not a PatchProof operator. Ask an administrator to add your login.";
+  if (reason === "failed") return "GitHub sign-in did not complete. Try again.";
+  return null;
 }

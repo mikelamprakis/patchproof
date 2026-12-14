@@ -20,6 +20,7 @@
     <properties>
         <java.version>21</java.version>
         <maven-artifact.version>3.9.9</maven-artifact.version>
+        <commonmark.version>0.24.0</commonmark.version>
     </properties>
 
     <dependencies>
@@ -45,6 +46,10 @@
         </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-oauth2-client</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-validation</artifactId>
         </dependency>
         <dependency>
@@ -55,6 +60,21 @@
             <groupId>org.postgresql</groupId>
             <artifactId>postgresql</artifactId>
             <scope>runtime</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-mail</artifactId>
+        </dependency>
+        <!-- Reports are written in Markdown and rendered to escaped HTML for the dashboard and email. -->
+        <dependency>
+            <groupId>org.commonmark</groupId>
+            <artifactId>commonmark</artifactId>
+            <version>${commonmark.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.commonmark</groupId>
+            <artifactId>commonmark-ext-gfm-tables</artifactId>
+            <version>${commonmark.version}</version>
         </dependency>
         <!-- Maven's own version ordering, used to evaluate OSV ECOSYSTEM ranges for Maven. -->
         <dependency>

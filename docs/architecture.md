@@ -5,12 +5,17 @@
 | Package | Responsibility |
 |---|---|
 | `repository` | Registered repos, per-repo CI ingest token (SHA-256 hashed, constant-time compare) |
-| `inventory` | Parse `dependency:tree -DoutputType=json`, store immutable snapshots per exact commit |
+| `inventory` | Parse `dependency:tree -DoutputType=json`, store immutable snapshots per exact commit; `INVENTORY_REFRESH` job resolves the tree itself in the sandbox (GitHub App repos) |
 | `advisory` | OSV client (querybatch + pagination + retries, vulns/{id}), advisory store, Maven range evaluation |
 | `scan` | Scan runs (one model for manual/scheduled/continuous), pipeline job, finding reconciler |
 | `jobs` | Durable PostgreSQL job queue with leases (`FOR UPDATE SKIP LOCKED`), retries, backoff |
+| `remediation` | Planner (fixed-version choice, registry check, blockers), POM editor, candidate verifier, Maven log analysis, `REMEDIATE` job, PR rendering |
+| `github` | GitHub App: JWT and installation tokens (`GitHubAppAuth`), app REST calls, `GITHUB_SYNC` job (installation and repository reconciliation), webhook endpoint with HMAC verification and delivery dedupe, Sign in with GitHub policy, status API |
+| `scm` | Git working copies (CLI, per-command auth header), GitHub REST/GraphQL client |
+| `exec` | Command runner (clean env, timeouts, logs) and build runner (Docker sandbox or local) |
+| `report` | Run and failure reports (Markdown → sanitised HTML), `RUN_REPORT` job, email outbox and `EMAIL_DELIVERY` job |
 | `web` | Read models and operator endpoints for the dashboard |
-| `demo` | Mock OSV server replaying recorded fixtures; scenario/outage switches (demo profile only) |
+| `demo` | Mock OSV and mock GitHub (REST, GraphQL draft toggles, statuses, HTML PR pages over bare repos), demo profile only |
 
 ## Data model
 
@@ -52,8 +57,80 @@ A finding is resolved only if its package was actually checked: the version left
 no longer lists the advisory. Packages whose lookup or advisory fetch failed keep their findings, and the repo
 and run are marked `INCOMPLETE` with a note.
 
+## Remediation pipeline (milestone 2)
+
+One workflow for every trigger: `SCAN_RUN` → (if `scan_run.remediate`) one `REMEDIATE` job per repository →
+`RUN_REPORT` → one `EMAIL_DELIVERY` job per recipient. `RunCoordinator` moves the run between stages
+(`REMEDIATE`, `REPORT`, `DONE`) and sets the final status.
+
+- **One active attempt per repository** across runs and triggers: partial unique index
+  `remediation_attempt_one_active (repository_id) WHERE status <> 'DONE'`. A run that finds another attempt
+  active records `SKIPPED` instead of competing for the branch.
+- **Plan**: open findings are grouped per package version. The target is the lowest published, non-prerelease
+  version that is at least every advisory's minimal fix (checked against `maven-metadata.xml`). Advisories
+  without a fix become blockers; they never block the fixable ones.
+- **Patch**: clone, then check out the pinned base commit (the snapshot's commit, not the branch tip) as
+  `patchproof/security-upgrades`. The POM editor keeps formatting and comments. In order of preference it edits
+  the declared literal version, the property behind it, an override of a property inherited from an external
+  parent, and otherwise adds a managed pin in the pom the affected modules inherit from (transitive
+  dependencies, with a comment naming the direct dependency that brings them in).
+- **Verify**: re-resolve `dependency:tree` in the sandbox, re-query OSV for every resolved package, and require
+  that the targeted versions are gone, the targeted advisories no longer match, and no advisory the repo did
+  not already have appears. An incomplete OSV answer also blocks "ready".
+- **Build**: repository build command (default `mvn -B -ntp verify`) in the sandbox. Failing stage and module
+  come from Maven's `Failed to execute goal` line, with a short `[ERROR]` excerpt. SHA-256 digests of the
+  built jars are recorded.
+- **Publish**: force-push the branch, then reconcile before writing: find an open PR by head and update it,
+  otherwise create one. Ready when verification and build pass, draft otherwise (GraphQL toggles draft state
+  on an existing PR). A `patchproof/verify` commit status goes on the exact candidate SHA, so a later push of a
+  different candidate is never covered by an old result.
+- Every stage is persisted on `remediation_attempt` (`plan`, `verification`, `build` JSON, `log_path`). A retry
+  starts from a fresh working copy. Permanent failures end as `FAILED`, and other repositories carry on.
+
+Reports and email: `run_report` keeps one `SUMMARY` and, when anything failed, one `FAILURES` Markdown per run,
+rewritten if the run is re-reported after a retry. `email_outbox` is unique on `(run, recipient, kind)`, so a
+`SENT` row is never sent again. Emails contain links and outcome names only, never logs or error output.
+
+## GitHub App connection
+
+```
+GitHub ──webhook (HMAC)──▶ /api/github/webhook ──▶ github_webhook_delivery (dedupe on delivery id)
+                                   │
+           installation / repository events          push to default branch
+                                   ▼                                  ▼
+                         GITHUB_SYNC job ──────────────────▶ INVENTORY_REFRESH job (repo, exact sha)
+   (also on start, every sync-interval,       head moved?      clone with repo-scoped token → sandboxed
+    and "Sync now": reconciles missed events)                  dependency:tree → snapshot (source PATCHPROOF)
+```
+
+- The payload of a webhook is only a hint. The sync asks GitHub, using the app JWT and an installation token,
+  for the installation and its repositories, and makes the database match: it upserts repositories by GitHub
+  repository id (renames follow), sets `removed_at` and disables repositories that are no longer selected, and
+  marks deleted installations. A repository whose default-branch head is neither its snapshot commit nor its
+  queued inventory commit gets a refresh. That catches pushes whose webhook was lost.
+- Inventory status lives on the repository (`QUEUED`, `RESOLVING`, `OK`, `FAILED`, `UNSUPPORTED`). Resolution
+  failures are recorded for that commit and not retried: the next push tries again. A refresh for an older
+  commit is skipped when a newer one is queued.
+- `GitHubTokenProvider` gives app repositories an installation token narrowed to that one repository. Manual
+  repositories use the static token.
+
 ## Security notes
 
+- GitHub App: the private key is read from a file or a secret and used only to sign 9-minute JWTs. Installation
+  tokens are narrowed to one repository and four permissions, cached in memory only, and never written to the
+  working copy. Webhooks must carry a valid HMAC-SHA256 signature (constant-time compare). The endpoint does
+  nothing without a configured secret, and each delivery id is processed once.
+- Sign in with GitHub proves identity only. An allow-list (or membership of an installation) decides who is an
+  operator, and anyone else is refused before a session is created. The OAuth flow uses state and PKCE (Spring
+  Security).
 - Ingest tokens are random 256-bit values; only hashes are stored. The ingest path has its own auth and no CSRF.
 - Operator API: session + SPA CSRF. Demo endpoints exist only when `patchproof.demo.mock-osv.enabled=true`.
-- OSV content is stored and displayed as data; the dashboard renders it as text, never HTML.
+- OSV content is stored and displayed as data; the dashboard renders it as text, never HTML. Reports are
+  rendered with CommonMark with raw HTML escaped and unsafe URL schemes removed. PR bodies escape advisory text.
+- Repository code (resolution, builds, tests) runs in a throwaway container: no credentials, no host env,
+  CPU, memory and process limits, `no-new-privileges`. Git runs on the host with hooks disabled
+  (`core.hooksPath=/dev/null`), no credential helper, and the token passed per command as a header.
+- Build commands are split on whitespace and run without a shell. Clone URLs must be https (no credentials) or,
+  in the demo only, `file:///`. The log endpoint only serves files inside the work directory.
+- Build logs are untrusted input: they are stored and displayed as text, and only a filtered excerpt reaches
+  PRs and reports. None of it goes into email.

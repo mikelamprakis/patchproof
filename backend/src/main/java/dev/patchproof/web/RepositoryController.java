@@ -8,6 +8,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
@@ -19,10 +20,15 @@ import tools.jackson.databind.ObjectMapper;
 @RequestMapping("/api/repositories")
 public class RepositoryController {
 
-    public record RegisterRequest(String fullName, String defaultBranch) {}
+    public record RegisterRequest(String fullName, String defaultBranch, String cloneUrl, String buildCommand) {}
+
+    /** projectDir: the Maven project's folder ("" = root); null = detect it automatically. */
+    public record SettingsRequest(String cloneUrl, String buildCommand, String projectDir) {}
 
     private static final String LIST_SQL = """
-            SELECT r.id, r.full_name, r.default_branch, r.enabled,
+            SELECT r.id, r.full_name, r.default_branch, r.enabled, r.clone_url, r.build_command, r.source, r.removed_at,
+                   r.inventory_status, r.inventory_note, r.inventory_checked_at,
+                   r.project_dir, COALESCE(r.project_dir, r.detected_project_dir, '') AS effective_project_dir,
                    s.id AS snapshot_id, s.commit_sha, s.ref, s.imported_at, s.module_count, s.package_count,
                    (SELECT count(*) FROM finding f WHERE f.repository_id = r.id AND f.status = 'OPEN') AS open_findings,
                    (SELECT count(*) FROM finding f WHERE f.repository_id = r.id AND f.status = 'OPEN'
@@ -39,8 +45,11 @@ public class RepositoryController {
     private final JdbcClient jdbc;
     private final ObjectMapper json;
     private final RepositoryService repositories;
+    private final dev.patchproof.github.InstallationSync sync;
 
-    public RepositoryController(JdbcClient jdbc, ObjectMapper json, RepositoryService repositories) {
+    public RepositoryController(JdbcClient jdbc, ObjectMapper json, RepositoryService repositories,
+                                dev.patchproof.github.InstallationSync sync) {
+        this.sync = sync;
         this.jdbc = jdbc;
         this.json = json;
         this.repositories = repositories;
@@ -69,8 +78,16 @@ public class RepositoryController {
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public Map<String, Object> register(@RequestBody RegisterRequest request) {
-        var registered = repositories.register(request.fullName(), request.defaultBranch());
+        var registered = repositories.register(request.fullName(), request.defaultBranch(),
+                request.cloneUrl(), request.buildCommand());
         return Map.of("repository", registered.repository(), "ingestToken", registered.ingestToken());
+    }
+
+    @PutMapping("/{id}/settings")
+    public Map<String, Object> updateSettings(@PathVariable long id, @RequestBody SettingsRequest request) {
+        repositories.updateSettings(id, request.cloneUrl(), request.buildCommand(), request.projectDir());
+        sync.refreshNow(id);   // app repositories: re-inventory with the new settings (no-op for manual ones)
+        return get(id);
     }
 
     @PostMapping("/{id}/ingest-token")

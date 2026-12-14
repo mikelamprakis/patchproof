@@ -20,10 +20,10 @@ import tools.jackson.databind.ObjectMapper;
 @RequestMapping("/api/scans")
 public class ScanController {
 
-    public record ScanRequest(List<Long> repositoryIds) {}
+    public record ScanRequest(List<Long> repositoryIds, Boolean remediate) {}
 
     private static final String SELECT = """
-            SELECT s.id, s.trigger, s.status, s.stage, s.requested_by, s.requested_at, s.started_at, s.completed_at,
+            SELECT s.id, s.trigger, s.status, s.stage, s.remediate, s.requested_by, s.requested_at, s.started_at, s.completed_at,
                    s.packages_total, s.packages_failed, s.error,
                    (SELECT json_agg(json_build_object(
                         'repositoryId', sr.repository_id, 'repository', r.full_name, 'status', sr.status,
@@ -32,7 +32,17 @@ public class ScanController {
                         ORDER BY r.full_name)
                     FROM scan_repo sr JOIN repository r ON r.id = sr.repository_id
                     LEFT JOIN dependency_snapshot d ON d.id = sr.snapshot_id
-                    WHERE sr.scan_run_id = s.id)::text AS repositories_json
+                    WHERE sr.scan_run_id = s.id)::text AS repositories_json,
+                   (SELECT json_agg(json_build_object(
+                        'id', a.id, 'repositoryId', a.repository_id, 'status', a.status, 'outcome', a.outcome,
+                        'error', a.error, 'prUrl', pr.url, 'prNumber', pr.number, 'prDraft', pr.draft)
+                        ORDER BY a.repository_id)
+                    FROM remediation_attempt a LEFT JOIN pull_request pr ON pr.id = a.pull_request_id
+                    WHERE a.scan_run_id = s.id)::text AS attempts_json,
+                   (SELECT json_agg(kind ORDER BY kind) FROM run_report WHERE scan_run_id = s.id)::text AS reports_json,
+                   (SELECT json_agg(json_build_object('recipient', e.recipient, 'status', e.status,
+                        'attempts', e.attempts, 'sentAt', e.sent_at, 'lastError', e.last_error) ORDER BY e.recipient)
+                    FROM email_outbox e WHERE e.scan_run_id = s.id)::text AS emails_json
             FROM scan_run s
             """;
 
@@ -60,7 +70,8 @@ public class ScanController {
     @PostMapping
     @ResponseStatus(HttpStatus.ACCEPTED)
     public Map<String, Object> start(@RequestBody(required = false) ScanRequest request, Principal operator) {
-        long id = scans.request("MANUAL", request == null ? null : request.repositoryIds(), operator.getName());
+        long id = scans.request("MANUAL", request == null ? null : request.repositoryIds(), operator.getName(),
+                request != null && Boolean.TRUE.equals(request.remediate()));
         return get(id);
     }
 }

@@ -1,0 +1,362 @@
+package dev.patchproof.remediation;
+
+import dev.patchproof.config.PatchProofProperties;
+import dev.patchproof.exec.BuildRunner;
+import dev.patchproof.inventory.MavenProjectLocator;
+import dev.patchproof.exec.CommandRunner;
+import dev.patchproof.jobs.JobHandler;
+import dev.patchproof.jobs.JobQueue;
+import dev.patchproof.remediation.RemediationModel.Artifact;
+import dev.patchproof.remediation.RemediationModel.Build;
+import dev.patchproof.remediation.RemediationModel.Evidence;
+import dev.patchproof.remediation.RemediationModel.FindingInfo;
+import dev.patchproof.remediation.RemediationModel.Plan;
+import dev.patchproof.remediation.RemediationModel.Verification;
+import dev.patchproof.scan.RunCoordinator;
+import dev.patchproof.scm.GitHubClient;
+import dev.patchproof.scm.GitHubTokenProvider;
+import dev.patchproof.scm.GitWorkspace;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.DigestInputStream;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.stream.Stream;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Component;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+/**
+ * One repository's remediation: plan → clone at the pinned base commit → patch on an isolated branch → commit →
+ * resolve and verify against OSV → build and test → push → open or update the PR and attach a commit status to
+ * the exact candidate SHA. Each stage is persisted; a retry starts from a fresh working copy and reconciles the
+ * branch and PR that may already exist on GitHub instead of creating duplicates.
+ */
+@Component
+public class RemediationJobHandler implements JobHandler {
+
+    private static final Logger log = LoggerFactory.getLogger(RemediationJobHandler.class);
+
+    private record Attempt(long id, long runId, long repoId, long snapshotId, String status, String baseCommit) {}
+
+    private record RepoInfo(String fullName, String defaultBranch, String cloneUrl, String buildCommand, String projectDir) {}
+
+    private final JdbcClient jdbc;
+    private final ObjectMapper json;
+    private final RemediationPlanner planner;
+    private final CandidateVerifier verifier;
+    private final BuildRunner builds;
+    private final CommandRunner commands;
+    private final GitHubClient github;
+    private final GitHubTokenProvider tokens;
+    private final RunCoordinator coordinator;
+    private final PatchProofProperties props;
+
+    public RemediationJobHandler(JdbcClient jdbc, ObjectMapper json, RemediationPlanner planner,
+                                 CandidateVerifier verifier, BuildRunner builds, CommandRunner commands,
+                                 GitHubClient github, GitHubTokenProvider tokens, RunCoordinator coordinator,
+                                 PatchProofProperties props) {
+        this.jdbc = jdbc;
+        this.json = json;
+        this.planner = planner;
+        this.verifier = verifier;
+        this.builds = builds;
+        this.commands = commands;
+        this.github = github;
+        this.tokens = tokens;
+        this.coordinator = coordinator;
+        this.props = props;
+    }
+
+    @Override
+    public String type() {
+        return RunCoordinator.REMEDIATE_JOB;
+    }
+
+    @Override
+    public void handle(JobQueue.Job job, Runnable heartbeat) throws Exception {
+        long attemptId = json.readTree(job.payload()).get("attemptId").asLong();
+        Attempt a = load(attemptId);
+        if (a.status().equals("DONE")) return;
+        RepoInfo repo = repo(a.repoId());
+        Path dir = Path.of(props.workDir()).toAbsolutePath().normalize().resolve("attempts").resolve(String.valueOf(a.id()));
+        Path workingCopy = dir.resolve("repo");
+        Path logFile = dir.resolve("attempt.log");
+        Files.createDirectories(dir);
+        jdbc.sql("""
+                        UPDATE remediation_attempt SET status = 'PLANNING', attempts = attempts + 1, error = NULL,
+                               started_at = COALESCE(started_at, now()), log_path = :log WHERE id = :id""")
+                .param("log", logFile.toString()).param("id", a.id()).update();
+
+        try {
+            List<FindingInfo> findings = findings(a.repoId());
+            if (findings.isEmpty()) {
+                finish(a, "NO_ACTION", new Plan(List.of(), List.of()), null);
+                return;
+            }
+            var decision = planner.decide(findings);
+            if (decision.targets().isEmpty()) {
+                Plan plan = new Plan(List.of(), decision.blockers());
+                finish(a, decision.blockers().isEmpty() ? "NO_ACTION" : "BLOCKED", plan, null);
+                return;
+            }
+
+            stage(a, "PATCHING");
+            deleteRecursively(workingCopy);
+            String branch = props.remediation().branch();
+            String cloneUrl = cloneUrl(repo);
+            String token = cloneUrl.startsWith("https://") ? tokens.tokenFor(repo.fullName()) : null;
+            GitWorkspace git = new GitWorkspace(commands, workingCopy, logFile, token);
+            git.cloneAt(cloneUrl, a.baseCommit(), branch);
+            // Maven runs in the project folder (the root, or e.g. backend/ in a monorepo); paths stay repo-relative.
+            Path project = MavenProjectLocator.resolve(workingCopy, repo.projectDir());
+            Plan plan = planner.apply(workingCopy, project, decision);
+            String patchSha = git.commit(RemediationPlanner.changedFiles(workingCopy, plan), commitMessage(plan),
+                    props.remediation().commitAuthorName(), props.remediation().commitAuthorEmail());
+            jdbc.sql("""
+                            UPDATE remediation_attempt SET plan = :plan::jsonb, branch = :branch, patch_commit = :sha
+                            WHERE id = :id""")
+                    .param("plan", json.writeValueAsString(plan)).param("branch", branch).param("sha", patchSha)
+                    .param("id", a.id()).update();
+            heartbeat.run();
+
+            stage(a, "RESOLVING");
+            Verification verification = verifier.verify(project, logFile, plan, findings);
+            save(a, "verification", verification);
+            heartbeat.run();
+
+            stage(a, "BUILDING");
+            Build build = verification.resolved() ? build(workingCopy, project, logFile, repo)
+                    : new Build("NOT_RUN", buildCommand(repo), builds.mode(), "dependency-resolution", 0, List.of(),
+                    List.of(), "Skipped because the patched project could not be resolved.");
+            save(a, "build", build);
+            heartbeat.run();
+
+            stage(a, "PUBLISHING");
+            boolean ready = verification.passed() && build.passed();
+            git.forcePush(cloneUrl, branch);
+            long prId = publish(a, repo, plan, verification, build, ready, patchSha, findings);
+            jdbc.sql("UPDATE remediation_attempt SET pull_request_id = :pr WHERE id = :id")
+                    .param("pr", prId).param("id", a.id()).update();
+            finish(a, ready ? "PR_READY" : "PR_DRAFT", plan, null);
+        } catch (Exception e) {
+            jdbc.sql("UPDATE remediation_attempt SET error = :e WHERE id = :id")
+                    .param("e", e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage())
+                    .param("id", a.id()).update();
+            throw e;
+        } finally {
+            deleteRecursively(workingCopy);
+        }
+    }
+
+    @Override
+    public void onPermanentFailure(JobQueue.Job job, Exception cause) {
+        long attemptId = json.readTree(job.payload()).get("attemptId").asLong();
+        Attempt a = load(attemptId);
+        jdbc.sql("""
+                        UPDATE remediation_attempt SET status = 'DONE', outcome = 'FAILED', completed_at = now(),
+                               error = COALESCE(error, :e) WHERE id = :id""")
+                .param("e", cause.toString()).param("id", a.id()).update();
+        coordinator.attemptFinished(a.runId());
+    }
+
+    // --- stages -------------------------------------------------------------------------------------------------
+
+    private Build build(Path workingCopy, Path project, Path logFile, RepoInfo repo) throws IOException {
+        String command = buildCommand(repo);
+        long before = Files.exists(logFile) ? Files.readAllLines(logFile).size() : 0;
+        var result = builds.run(project, BuildRunner.parse(command), logFile, props.remediation().buildTimeout());
+        List<String> lines = Files.readAllLines(logFile);
+        List<String> buildLines = lines.subList((int) Math.min(before, lines.size()), lines.size());
+        var analysis = MavenLogAnalyzer.analyze(buildLines);
+        String root = project.toString() + "/";
+        List<String> excerpt = analysis.excerpt().stream()
+                .map(l -> l.replace(root, "").replace("/workspace/", "")).toList();
+        String status = result.timedOut() ? "TIMED_OUT" : result.ok() ? "PASSED" : "FAILED";
+        String stage = result.ok() ? null : result.timedOut() ? "timeout" : analysis.failedStage() == null ? "build" : analysis.failedStage();
+        String note = analysis.failedModule() == null ? null : "failed in module " + analysis.failedModule();
+        return new Build(status, command, builds.mode().equals("docker") ? "docker " + props.runner().image() : "local",
+                stage, result.duration().toMillis(), excerpt, result.ok() ? artifacts(workingCopy, project) : List.of(), note);
+    }
+
+    private long publish(Attempt a, RepoInfo repo, Plan plan, Verification v, Build b, boolean ready, String patchSha,
+                         List<FindingInfo> findings) {
+        String branch = props.remediation().branch();
+        String runUrl = props.publicUrl() + "/scans/" + a.runId();
+        String title = PullRequestRenderer.title(plan);
+        String body = PullRequestRenderer.body(new PullRequestRenderer.Input(repo.fullName(), a.runId(), runUrl,
+                a.baseCommit(), patchSha, plan, v, b, ready, findings));
+
+        // Reconcile first: a previous attempt may have created the PR before failing.
+        var existing = github.findOpenByHead(repo.fullName(), branch);
+        GitHubClient.PullRequest pr;
+        if (existing.isPresent()) {
+            pr = github.update(repo.fullName(), existing.get().number(), title, body);
+            if (pr.draft() == ready) {
+                github.setDraft(repo.fullName(), pr.nodeId(), !ready);
+            }
+        } else {
+            pr = github.create(repo.fullName(), title, branch, repo.defaultBranch(), body, !ready);
+        }
+        String description = ready ? "Upgrade verified: advisories cleared, build passed"
+                : "Not ready: " + String.join("; ", PullRequestRenderer.draftReasons(v, b));
+        github.createStatus(repo.fullName(), patchSha, ready ? "success" : "failure", description, runUrl);
+
+        return jdbc.sql("""
+                        INSERT INTO pull_request (repository_id, number, node_id, url, head_branch, head_sha, draft, state,
+                                                  attempt_id, updated_at)
+                        VALUES (:repo, :n, :node, :url, :branch, :sha, :draft, 'open', :attempt, now())
+                        ON CONFLICT (repository_id, number) DO UPDATE SET head_sha = EXCLUDED.head_sha,
+                            draft = EXCLUDED.draft, state = 'open', attempt_id = EXCLUDED.attempt_id, updated_at = now()
+                        RETURNING id""")
+                .param("repo", a.repoId()).param("n", pr.number()).param("node", pr.nodeId()).param("url", pr.htmlUrl())
+                .param("branch", branch).param("sha", patchSha).param("draft", !ready).param("attempt", a.id())
+                .query(Long.class).single();
+    }
+
+    private void finish(Attempt a, String outcome, Plan plan, String error) {
+        jdbc.sql("""
+                        UPDATE remediation_attempt SET status = 'DONE', outcome = :o, plan = :plan::jsonb, error = :e,
+                               completed_at = now() WHERE id = :id""")
+                .param("o", outcome).param("plan", json.writeValueAsString(plan)).param("e", error)
+                .param("id", a.id()).update();
+        log.info("Remediation attempt {} for repository {} finished: {}", a.id(), a.repoId(), outcome);
+        coordinator.attemptFinished(a.runId());
+    }
+
+    // --- data ---------------------------------------------------------------------------------------------------
+
+    private Attempt load(long id) {
+        return jdbc.sql("""
+                        SELECT id, scan_run_id, repository_id, snapshot_id, status, base_commit
+                        FROM remediation_attempt WHERE id = :id""").param("id", id)
+                .query((rs, n) -> new Attempt(rs.getLong(1), rs.getLong(2), rs.getLong(3), rs.getLong(4),
+                        rs.getString(5), rs.getString(6))).single();
+    }
+
+    private RepoInfo repo(long id) {
+        return jdbc.sql("""
+                        SELECT full_name, default_branch, clone_url, build_command,
+                               COALESCE(project_dir, detected_project_dir, '') FROM repository WHERE id = :id""")
+                .param("id", id).query((rs, n) -> new RepoInfo(rs.getString(1), rs.getString(2), rs.getString(3),
+                        rs.getString(4), rs.getString(5))).single();
+    }
+
+    /** Open findings with their latest dependency paths and the advisory facts the PR and reports cite. */
+    List<FindingInfo> findings(long repoId) {
+        return jdbc.sql("""
+                        SELECT f.id, f.canonical_advisory_id, f.ecosystem, f.package_name, f.version,
+                               f.fixed_versions::text AS fixes, a.summary, a.raw -> 'database_specific' ->> 'severity' AS severity,
+                               a.refs::text AS refs,
+                               (SELECT COALESCE(json_agg(DISTINCT al.alias), '[]') FROM advisory g
+                                JOIN advisory_alias al ON al.advisory_id = g.id
+                                WHERE g.canonical_id = f.canonical_advisory_id)::text AS aliases,
+                               (SELECT COALESCE(json_agg(json_build_object('path', o.path, 'scope', o.scope)), '[]')
+                                FROM finding_occurrence o
+                                WHERE o.finding_id = f.id AND o.snapshot_id = f.last_seen_snapshot_id)::text AS paths
+                        FROM finding f LEFT JOIN advisory a ON a.id = f.canonical_advisory_id
+                        WHERE f.repository_id = :repo AND f.status = 'OPEN'
+                        ORDER BY f.package_name, f.version, f.canonical_advisory_id""")
+                .param("repo", repoId)
+                .query((rs, n) -> {
+                    List<String> fixes = new ArrayList<>();
+                    json.readTree(rs.getString("fixes")).forEach(x -> fixes.add(x.asString()));
+                    List<String> aliases = new ArrayList<>();
+                    json.readTree(rs.getString("aliases")).forEach(x -> aliases.add(x.asString()));
+                    List<List<String>> paths = new ArrayList<>();
+                    List<String> scopes = new ArrayList<>();
+                    for (JsonNode o : json.readTree(rs.getString("paths"))) {
+                        List<String> p = new ArrayList<>();
+                        o.get("path").forEach(x -> p.add(x.asString()));
+                        paths.add(p);
+                        scopes.add(o.get("scope").asString());
+                    }
+                    List<Evidence> refs = new ArrayList<>();
+                    if (rs.getString("refs") != null) {
+                        List<JsonNode> all = new ArrayList<>();
+                        json.readTree(rs.getString("refs")).forEach(all::add);
+                        all.sort(Comparator.comparingInt(r -> switch (r.path("type").asString("")) {
+                            case "FIX" -> 0;
+                            case "ADVISORY" -> 1;
+                            case "WEB" -> 2;
+                            default -> 3;
+                        }));
+                        for (JsonNode r : all) {
+                            String url = r.path("url").asString("");
+                            if (url.startsWith("https://")) {
+                                refs.add(new Evidence(r.path("type").asString("WEB").toLowerCase() + ": " + host(url), url));
+                            }
+                        }
+                    }
+                    return new FindingInfo(rs.getLong("id"), rs.getString("canonical_advisory_id"), aliases,
+                            rs.getString("severity"), rs.getString("summary"), rs.getString("ecosystem"),
+                            rs.getString("package_name"), rs.getString("version"), fixes, paths, scopes, refs);
+                }).list();
+    }
+
+    private void stage(Attempt a, String stage) {
+        jdbc.sql("UPDATE remediation_attempt SET status = :s WHERE id = :id").param("s", stage).param("id", a.id()).update();
+    }
+
+    private void save(Attempt a, String column, Object value) {
+        jdbc.sql("UPDATE remediation_attempt SET " + column + " = :v::jsonb WHERE id = :id")
+                .param("v", json.writeValueAsString(value)).param("id", a.id()).update();
+    }
+
+    private String cloneUrl(RepoInfo repo) {
+        return repo.cloneUrl() != null ? repo.cloneUrl() : props.github().webUrl() + "/" + repo.fullName() + ".git";
+    }
+
+    private String buildCommand(RepoInfo repo) {
+        return repo.buildCommand() != null && !repo.buildCommand().isBlank() ? repo.buildCommand()
+                : props.remediation().defaultBuildCommand();
+    }
+
+    private static String commitMessage(Plan plan) {
+        StringBuilder msg = new StringBuilder(PullRequestRenderer.title(plan)).append("\n\n");
+        plan.changes().forEach(c -> msg.append("- ").append(c.packageName()).append(" ").append(c.fromVersion())
+                .append(" -> ").append(c.toVersion()).append(" (").append(String.join(", ", c.advisories())).append(")\n"));
+        return msg.toString();
+    }
+
+    private static List<Artifact> artifacts(Path workingCopy, Path project) throws IOException {
+        List<Artifact> out = new ArrayList<>();
+        try (Stream<Path> files = Files.walk(project, 4)) {
+            for (Path p : files.filter(f -> f.getParent() != null && f.getParent().getFileName().toString().equals("target"))
+                    .filter(f -> f.toString().endsWith(".jar") || f.toString().endsWith(".war"))
+                    .filter(f -> !f.toString().matches(".*-(sources|javadoc|tests)\\.jar$")).sorted().toList()) {
+                MessageDigest md = MessageDigest.getInstance("SHA-256");
+                try (InputStream in = new DigestInputStream(Files.newInputStream(p), md)) {
+                    in.transferTo(java.io.OutputStream.nullOutputStream());
+                }
+                out.add(new Artifact(workingCopy.relativize(p).toString(), HexFormat.of().formatHex(md.digest()), Files.size(p)));
+            }
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+        return out;
+    }
+
+    private static String host(String url) {
+        try {
+            return java.net.URI.create(url).getHost();
+        } catch (IllegalArgumentException e) {
+            return "link";
+        }
+    }
+
+    private static void deleteRecursively(Path p) throws IOException {
+        if (!Files.exists(p)) return;
+        try (Stream<Path> walk = Files.walk(p)) {
+            for (Path f : walk.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(f);
+        }
+    }
+}
