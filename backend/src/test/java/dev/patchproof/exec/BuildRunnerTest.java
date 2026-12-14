@@ -13,7 +13,7 @@ class BuildRunnerTest {
     private static BuildRunner runner(String workVolume) {
         var runner = new PatchProofProperties.Runner("docker", "maven", "m2", "2", "3g", workVolume);
         var props = new PatchProofProperties("http://localhost", "/work", "/data", null, null, null, null, runner,
-                null, null, null, null);
+                null, null, null, null, null);
         return new BuildRunner(null, props);
     }
 

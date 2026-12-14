@@ -5,6 +5,7 @@ import java.util.List;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.ObjectMapper;
 
 /** Creates scan runs. The same run model serves manual, scheduled and continuous triggers. */
 @Service
@@ -14,10 +15,12 @@ public class ScanService {
 
     private final JdbcClient jdbc;
     private final JobQueue jobs;
+    private final ObjectMapper json;
 
-    public ScanService(JdbcClient jdbc, JobQueue jobs) {
+    public ScanService(JdbcClient jdbc, JobQueue jobs, ObjectMapper json) {
         this.jdbc = jdbc;
         this.jobs = jobs;
+        this.json = json;
     }
 
     /**
@@ -32,6 +35,16 @@ public class ScanService {
     /** With remediate, detection is followed by one patch attempt per repository, reports and the operator email. */
     @Transactional
     public long request(String trigger, List<Long> repositoryIds, String requestedBy, boolean remediate) {
+        return request(trigger, null, repositoryIds, requestedBy, remediate, null);
+    }
+
+    /**
+     * @param triggerId  the scheduled or continuous trigger that started the run, if any
+     * @param recipients who gets this run's email; null means the configured operator recipients
+     */
+    @Transactional
+    public long request(String trigger, Long triggerId, List<Long> repositoryIds, String requestedBy, boolean remediate,
+                        List<String> recipients) {
         boolean all = repositoryIds == null || repositoryIds.isEmpty();
         var repos = jdbc.sql("""
                         SELECT id, current_snapshot_id FROM repository
@@ -45,9 +58,10 @@ public class ScanService {
             throw new IllegalArgumentException("no enabled repositories to scan");
         }
         long runId = jdbc.sql("""
-                        INSERT INTO scan_run (trigger, status, requested_by, remediate)
-                        VALUES (:t, 'QUEUED', :by, :remediate) RETURNING id""")
-                .param("t", trigger).param("by", requestedBy).param("remediate", remediate).query(Long.class).single();
+                        INSERT INTO scan_run (trigger, trigger_id, status, requested_by, remediate, recipients)
+                        VALUES (:t, :trigger, 'QUEUED', :by, :remediate, :recipients::jsonb) RETURNING id""")
+                .param("t", trigger).param("trigger", triggerId).param("by", requestedBy).param("remediate", remediate)
+                .param("recipients", recipients == null ? null : json.writeValueAsString(recipients)).query(Long.class).single();
         for (long[] r : repos) {
             boolean hasSnapshot = r[1] > 0;
             jdbc.sql("""

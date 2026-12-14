@@ -42,11 +42,11 @@ Early, and Maven only for now. Done:
 - detection (milestone 1);
 - manual remediation with verified pull requests and reports (milestone 2);
 - the GitHub App with one-click setup, tested against a real repository;
-- self-hosting with Docker Compose.
+- self-hosting with Docker Compose;
+- scheduled runs and continuous checks (milestone 3).
 
 Next:
 
-- scheduled and continuous runs (milestone 3);
 - an AI repair loop and cross-service integration tests (milestone 4);
 - npm and Python (milestone 5).
 
@@ -138,6 +138,44 @@ PR is found by head and updated, never duplicated.
 
 Set `PATCHPROOF_RUNNER=local` to build with the Maven on your machine instead of Docker. That is faster, but it
 runs repository code unsandboxed, so use it only for trusted code.
+
+## Run the milestone 3 demo (scheduled and continuous triggers)
+
+With the demo backend running (`docker compose up -d db mailpit`, then
+`(cd backend && mvn spring-boot:run -Dspring-boot.run.profiles=demo)`):
+
+```bash
+./demo/run-milestone3.sh
+```
+
+It registers `demo/orders-m3`, creates a continuous trigger and a scheduled trigger for it (both detection
+only), and starts them with **Run now**, which fires a trigger exactly as the scheduler does when it is due:
+
+1. **Unchanged commit, nothing new.** The first continuous check reports what it finds. The next one stays quiet:
+   no report, no email, and the run says why.
+2. **A new advisory on an unchanged commit.** The fixtures switch to day 2. The next continuous check finds the
+   new SnakeYAML advisory and emails its own recipient, `oncall@patchproof.local`.
+3. **Deduplication across triggers.** The scheduled run finds nothing new. Each advisory is still one finding,
+   and the scheduled report goes to the default operators.
+4. **Advisory API failure.** OSV goes down. Both runs end INCOMPLETE and every finding is kept. The continuous
+   check stays quiet; the scheduled run's email links a failure report.
+
+The emails are in Mailpit (http://localhost:8025). In the dashboard, **Automation** creates, edits, pauses and
+runs triggers:
+
+- **Scheduled:** every day, weekdays, weekly, or a cron expression, in a chosen timezone.
+- **Continuous:** polls advisories every N minutes (at least 5). A new default-branch inventory brings its next
+  check forward to within a minute, whether it comes from a push webhook, the periodic GitHub sync or a CI
+  upload.
+- **Both:** a repository group (all enabled repositories or a chosen list), **Prepare upgrade PRs**, and email
+  recipients (empty means the configured operators).
+
+How the modes differ:
+
+- A continuous run with remediation prepares PRs only for repositories with new work: a new or reopened finding,
+  or a newly announced fix.
+- A trigger never overlaps its own previous run.
+- A trigger that was due while PatchProof was down fires once on restart, not once per missed slot.
 
 ## Run the GitHub App demo (fully local)
 
@@ -455,6 +493,7 @@ the script invokes explicitly). Uploads for other refs are stored but do not rep
 | GET/POST | `/api/scans` (`{"repositoryIds":[…],"remediate":true}`), `GET /api/scans/{id}` | operator |
 | GET | `/api/scans/{id}/attempts`, `/api/scans/{id}/reports/{summary\|failures}`, `/api/attempts/{id}/log` | operator |
 | POST | `/api/attempts/{id}/retry` (failed or skipped attempts) | operator |
+| GET/POST | `/api/triggers`, `GET/PUT/DELETE /api/triggers/{id}`, `POST /api/triggers/{id}/run`; `GET /api/scans?triggerId=` | operator |
 | GET/POST | `/api/github/status`, `POST /api/github/sync`, `POST /api/repositories/{id}/inventory` | operator |
 | POST | `/api/github/webhook` | HMAC signature (`X-Hub-Signature-256`) |
 | GET/POST | `/api/github/setup`, `POST /api/github/setup/manifest` (one-click setup, only while no app is configured) | setup code from the log, or operator |
@@ -481,7 +520,14 @@ the script invokes explicitly). Uploads for other refs are stored but do not rep
         sibling containers that mount only their working copy (`docs/self-hosting.md`);
   - [x] license (Apache-2.0), quickstart, contributing guide and security policy;
   - [ ] optional: run as a scheduled GitHub Action, with no server.
-- [ ] **M3 Scheduled & continuous** triggers, advisory polling, cross-trigger dedup.
+- [x] **M3 Scheduled & continuous**:
+      - scheduled triggers (cron and timezone) and continuous triggers (advisory polling, plus a check when a
+        repository's inventory changes);
+      - both run the shared workflow, with repository groups, remediation and per-trigger recipients;
+      - continuous checks stay quiet without new work, and remediate only repositories with new work;
+      - durable, non-overlapping firing with catch-up after downtime;
+      - deduplication across triggers, and findings preserved through OSV outages;
+      - an Automation page in the dashboard.
 - [ ] **M4 AI repair loop & cross-service integration tests.**
 - [ ] **M5 npm and Python adapters**, mixed-repo runs, resume after restart.
 

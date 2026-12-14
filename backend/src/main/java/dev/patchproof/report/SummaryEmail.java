@@ -24,7 +24,11 @@ public final class SummaryEmail {
                 .filter(r -> r.plan() != null && !r.plan().blockers().isEmpty()).toList();
         List<RepoResult> failed = run.repositories().stream().filter(ReportWriter::hasFailure).toList();
 
-        String subject = "PatchProof run #" + run.id() + ": " + ready.size() + " ready, " + draft.size() + " draft"
+        int news = run.newWorkCount();
+        boolean remediated = run.repositories().stream().anyMatch(r -> r.attemptId() != null);
+        String subject = "PatchProof run #" + run.id() + ": "
+                + (remediated ? ready.size() + " ready, " + draft.size() + " draft"
+                        : news + " new finding" + (news == 1 ? "" : "s"))
                 + (blocked.isEmpty() ? "" : ", " + blocked.size() + " blocked")
                 + (failed.isEmpty() ? "" : ", " + failed.size() + " with failures");
 
@@ -36,6 +40,22 @@ public final class SummaryEmail {
         md.append("- [Run report](").append(summaryUrl).append(")\n");
         if (failuresUrl != null) md.append("- [Failure report](").append(failuresUrl).append(")\n");
         md.append("- [Run in the dashboard](").append(runUrl).append(")\n");
+
+        if (news > 0) {
+            md.append("\n**New since the last check**\n\n");
+            for (RepoResult r : run.repositories()) {
+                for (RunData.NewWork w : r.newWork()) {
+                    md.append("- ").append(text(r.repository())).append(": ").append(text(w.packageName()))
+                            .append(" ").append(text(w.version())).append(", ").append(text(w.advisoryId()))
+                            .append(" (").append(switch (w.event()) {
+                                case "FIX_ANNOUNCED" -> "a fix is now available: " + text(String.join(", ", w.fixedVersions()));
+                                case "REOPENED" -> "vulnerable again";
+                                default -> w.fixedVersions().isEmpty() ? "new, no fix yet"
+                                        : "new, fixed in " + text(String.join(", ", w.fixedVersions()));
+                            }).append(")\n");
+                }
+            }
+        }
 
         section(md, "Ready for review", ready);
         section(md, "Draft (unresolved failures)", draft);
@@ -57,7 +77,10 @@ public final class SummaryEmail {
             }
             md.append("\nDetails and logs are in the failure report (sign-in required).\n");
         }
-        if (ready.isEmpty() && draft.isEmpty()) md.append("\nNo pull requests were opened in this run.\n");
+        if (ready.isEmpty() && draft.isEmpty()) {
+            md.append(remediated ? "\nNo pull requests were opened in this run.\n"
+                    : "\nThis run checked for vulnerabilities only; it did not prepare pull requests.\n");
+        }
 
         String markdown = md.toString();
         String html = "<!doctype html><html><body style=\"font-family:-apple-system,Segoe UI,sans-serif;"

@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import { ClockCounterClockwise, GitPullRequest } from "@phosphor-icons/react";
+import { BellSlash, ClockCounterClockwise, GitPullRequest } from "@phosphor-icons/react";
 import { api, type ScanRun } from "../api";
 import { ErrorAlert, SkeletonRows, StatusBadge, duration, formatTime, relativeTime, shortSha, useLoad } from "../components/ui";
 
@@ -25,7 +25,7 @@ export function ScansPage() {
       <div className="page-head">
         <div>
           <h1>Scan runs</h1>
-          <p className="muted">Each run checks the current snapshot of every selected repository against OSV and, when asked, prepares upgrade PRs.</p>
+          <p className="muted">Each run checks the current snapshot of every selected repository against OSV and, when asked, prepares upgrade PRs. Runs start from Repositories or from <Link to="/automation">Automation</Link>.</p>
         </div>
       </div>
       {error && <ErrorAlert message={error} onRetry={refresh} />}
@@ -64,11 +64,15 @@ export function RunCard({ run, linked }: { run: ScanRun; linked?: boolean }) {
             {linked ? <Link to={`/scans/${run.id}`} style={{ color: "inherit" }}>Run #{run.id}</Link> : <>Detection</>}
           </h2>
           {linked && <StatusBadge status={run.status} />}
-          {linked && <span className="badge outline">{run.trigger.toLowerCase()}</span>}
+          {linked && (
+            <span className="badge outline">
+              {run.trigger.toLowerCase()}{run.triggerName ? `: ${run.triggerName}` : ""}
+            </span>
+          )}
           {linked && run.remediate && <span className="badge info"><GitPullRequest aria-hidden /> upgrade PRs</span>}
         </div>
         <span className="subtle">
-          {run.requestedBy ? `by ${run.requestedBy} · ` : ""}
+          {run.requestedBy && !run.requestedBy.startsWith("trigger: ") ? `by ${run.requestedBy} · ` : ""}
           {relativeTime(run.requestedAt)}
         </span>
       </div>
@@ -105,6 +109,9 @@ export function RunCard({ run, linked }: { run: ScanRun; linked?: boolean }) {
             {outcomes.SKIPPED ? <span className="badge outline">{outcomes.SKIPPED} skipped</span> : null}
             <Link to={`/scans/${run.id}`} className="subtle" style={{ marginLeft: 4 }}>Details, reports and email →</Link>
           </div>
+        )}
+        {run.notice && (
+          <div className="run-notice"><BellSlash size={16} aria-hidden /> {run.notice}</div>
         )}
         {run.error && <ErrorAlert message={`Run failed: ${run.error}`} />}
       </div>

@@ -13,6 +13,7 @@ import { ScanDetailPage } from "./pages/ScanDetailPage";
 import { ReportPage } from "./pages/ReportPage";
 import { GitHubPage } from "./pages/GitHubPage";
 import { SetupPage } from "./pages/SetupPage";
+import { AutomationPage } from "./pages/AutomationPage";
 
 function App() {
   const [user, setUser] = useState<string | null | undefined>(undefined);
@@ -41,6 +42,7 @@ function App() {
         <Route path="scans" element={<ScansPage />} />
         <Route path="scans/:id" element={<ScanDetailPage />} />
         <Route path="scans/:id/reports/:kind" element={<ReportPage />} />
+        <Route path="automation" element={<AutomationPage />} />
         <Route path="github" element={<GitHubPage />} />
         <Route path="*" element={<p>Page not found.</p>} />
       </Route>

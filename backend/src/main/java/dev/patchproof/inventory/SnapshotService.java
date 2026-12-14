@@ -8,6 +8,8 @@ import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.regex.Pattern;
+import dev.patchproof.trigger.TriggerService;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -27,12 +29,15 @@ public class SnapshotService {
     private final JdbcClient jdbc;
     private final JdbcTemplate jdbcTemplate;
     private final ObjectMapper json;
+    private final ObjectProvider<TriggerService> triggers;
 
-    public SnapshotService(MavenTreeParser parser, JdbcClient jdbc, JdbcTemplate jdbcTemplate, ObjectMapper json) {
+    public SnapshotService(MavenTreeParser parser, JdbcClient jdbc, JdbcTemplate jdbcTemplate, ObjectMapper json,
+                           ObjectProvider<TriggerService> triggers) {
         this.parser = parser;
         this.jdbc = jdbc;
         this.jdbcTemplate = jdbcTemplate;
         this.json = json;
+        this.triggers = triggers;
     }
 
     /**
@@ -95,8 +100,12 @@ public class SnapshotService {
     }
 
     private void setCurrent(long repoId, long snapshotId) {
-        jdbc.sql("UPDATE repository SET current_snapshot_id = :s WHERE id = :r")
+        int changed = jdbc.sql("""
+                        UPDATE repository SET current_snapshot_id = :s
+                        WHERE id = :r AND current_snapshot_id IS DISTINCT FROM :s""")
                 .param("s", snapshotId).param("r", repoId).update();
+        // The default branch's dependencies changed: continuous triggers covering this repository check soon.
+        if (changed > 0) triggers.ifAvailable(t -> t.repositoryChanged(repoId));
     }
 
     private static String normalizeRef(String ref) {

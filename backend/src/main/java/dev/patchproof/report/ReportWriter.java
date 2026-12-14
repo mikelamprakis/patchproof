@@ -55,6 +55,23 @@ public final class ReportWriter {
             md.append("Failures are detailed in the [failure report](").append(failuresUrl).append(").\n\n");
         }
 
+        if (run.newWorkCount() > 0) {
+            md.append("## New since the last check\n\n| Repository | Advisory | Package | Version | What changed |\n|---|---|---|---|---|\n");
+            for (RepoResult r : run.repositories()) {
+                for (RunData.NewWork w : r.newWork()) {
+                    md.append("| ").append(text(r.repository())).append(" | [").append(text(w.advisoryId()))
+                            .append("](https://osv.dev/vulnerability/").append(w.advisoryId()).append(") | ")
+                            .append(code(w.packageName())).append(" | ").append(text(w.version())).append(" | ")
+                            .append(switch (w.event()) {
+                                case "FIX_ANNOUNCED" -> "fix announced: " + text(String.join(", ", w.fixedVersions()));
+                                case "REOPENED" -> "vulnerable again";
+                                default -> "new finding";
+                            }).append(" |\n");
+                }
+            }
+            md.append("\n");
+        }
+
         md.append("## Overview\n\n| Repository | Commit | Open findings | Remediation | Pull request |\n|---|---|---|---|---|\n");
         for (RepoResult r : run.repositories()) {
             md.append("| ").append(text(r.repository())).append(" | ").append(code(shortSha(r.commit()))).append(" | ")

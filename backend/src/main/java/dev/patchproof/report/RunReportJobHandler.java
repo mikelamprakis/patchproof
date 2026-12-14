@@ -63,7 +63,7 @@ public class RunReportJobHandler implements JobHandler {
 
         if (actionable(run)) {
             var email = SummaryEmail.render(run, base, summaryUrl, failuresUrl);
-            List<String> recipients = props.notifications().recipients();
+            List<String> recipients = run.recipients() != null ? run.recipients() : props.notifications().recipients();
             if (recipients.isEmpty()) log.warn("Run {}: no operator recipients configured; no email queued", runId);
             for (String to : recipients) {
                 var id = jdbc.sql("""
@@ -86,9 +86,15 @@ public class RunReportJobHandler implements JobHandler {
         coordinator.finalizeRun(runId);
     }
 
-    /** Remediation runs always report; detection-only runs stay quiet. */
+    /**
+     * Manual runs email when they remediated something. Scheduled runs always email: they are the recurring report.
+     * Continuous runs only get here when they found new actionable work (quiet checks finish without a report).
+     */
     private static boolean actionable(RunData.Run run) {
-        return run.remediate() && run.repositories().stream().anyMatch(r -> r.attemptId() != null);
+        if (run.trigger().equals("MANUAL")) {
+            return run.remediate() && run.repositories().stream().anyMatch(r -> r.attemptId() != null);
+        }
+        return true;
     }
 
     private void save(long runId, String kind, String markdown) {

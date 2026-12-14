@@ -8,6 +8,7 @@
 | `inventory` | Parse `dependency:tree -DoutputType=json`, store immutable snapshots per exact commit; `INVENTORY_REFRESH` job resolves the tree itself in the sandbox (GitHub App repos) |
 | `advisory` | OSV client (querybatch + pagination + retries, vulns/{id}), advisory store, Maven range evaluation |
 | `scan` | Scan runs (one model for manual/scheduled/continuous), pipeline job, finding reconciler |
+| `trigger` | Scheduled and continuous triggers (`run_trigger`): settings and validation, `TriggerScheduler` (fires due triggers), repository-change signal |
 | `jobs` | Durable PostgreSQL job queue with leases (`FOR UPDATE SKIP LOCKED`), retries, backoff |
 | `remediation` | Planner (fixed-version choice, registry check, blockers), POM editor, candidate verifier, Maven log analysis, `REMEDIATE` job, PR rendering |
 | `github` | GitHub App: JWT and installation tokens (`GitHubAppAuth`), app REST calls, `GITHUB_SYNC` job (installation and repository reconciliation), webhook endpoint with HMAC verification and delivery dedupe, Sign in with GitHub policy, status API, one-click app setup (`GitHubAppSetup`, manifest flow) and the effective app credentials (`GitHubAppCredentials`: configuration or stored by the setup) |
@@ -138,6 +139,50 @@ GitHubAppCredentials.save ──▶ <data-dir>/github-app/{app.json, private-key
 - Operators after setup: the owning personal account, plus the first GitHub user to sign in from the browser
   session that completed the setup (one-time claim, stored in `app.json`). That user's sign-in returns to
   `/setup` for the install step.
+
+## Scheduled and continuous triggers (milestone 3)
+
+A trigger is a stored setting, and every firing creates an ordinary `scan_run`. Its `trigger` field is
+`SCHEDULED` or `CONTINUOUS`, and `trigger_id` and `recipients` are copied from the trigger. Firing goes through
+the same pipeline as **Run now**, so there is one workflow for all three modes.
+
+```
+TriggerScheduler (every 30s) ─▶ TriggerService.fireDue()
+   SELECT … WHERE enabled AND next_run_at <= now() FOR UPDATE SKIP LOCKED LIMIT 1
+   ├─ previous run still QUEUED/RUNNING? ─▶ skip (last_note), schedule the next slot
+   ├─ no enabled repository in the group? ─▶ skip (last_note)
+   └─ ScanService.request(mode, triggerId, group, remediate, recipients)
+   next_run_at = cron.next(now, timezone) | now + poll_minutes
+```
+
+- **Durable firing.** All state is in `run_trigger`. Claiming with `SKIP LOCKED` means several instances never
+  fire the same trigger twice.
+- **Catch-up.** The next slot is computed from *now*, so a trigger that was due during downtime fires once.
+- **Repository changes.** When `SnapshotService` moves `repository.current_snapshot_id` to a different snapshot,
+  continuous triggers covering that repository get
+  `next_run_at = least(next_run_at, now + change-delay)` (30s by default). The snapshot can come from a push
+  webhook, the periodic GitHub sync that reconciles missed pushes, or a CI upload.
+
+What happens after detection (`RunCoordinator.detectionFinished`):
+
+| Trigger | Remediation | Report and email |
+|---|---|---|
+| MANUAL | every repository, when asked | when it remediated |
+| SCHEDULED | every repository, when configured | always: the recurring report |
+| CONTINUOUS | only repositories with new work, when configured | only when there is new work; otherwise the run finishes with a `notice` and no report or email |
+
+**New work** means `finding_event` rows of this run of type `OPENED`, `REOPENED` or `FIX_ANNOUNCED` on findings
+that are still open. Reports and emails add a "New since the last check" section.
+
+**Deduplication across triggers** comes from the same mechanisms as before:
+
+- findings are unique per repository, canonical advisory, package and version, and reconciliation is
+  serialised per repository;
+- at most one patch attempt per repository is active (`remediation_attempt_one_active`);
+- the email outbox is unique per run and recipient.
+
+An OSV outage leaves a run INCOMPLETE with findings kept, as in milestone 1. A quiet continuous check says so in
+its notice.
 
 ## Security notes
 

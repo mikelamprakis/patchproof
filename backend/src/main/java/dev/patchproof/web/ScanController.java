@@ -11,6 +11,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
@@ -24,7 +25,8 @@ public class ScanController {
 
     private static final String SELECT = """
             SELECT s.id, s.trigger, s.status, s.stage, s.remediate, s.requested_by, s.requested_at, s.started_at, s.completed_at,
-                   s.packages_total, s.packages_failed, s.error,
+                   s.packages_total, s.packages_failed, s.error, s.trigger_id, s.notice,
+                   (SELECT t.name FROM run_trigger t WHERE t.id = s.trigger_id) AS trigger_name,
                    (SELECT json_agg(json_build_object(
                         'repositoryId', sr.repository_id, 'repository', r.full_name, 'status', sr.status,
                         'commitSha', d.commit_sha, 'findingsOpen', sr.findings_open, 'findingsNew', sr.findings_new,
@@ -57,7 +59,11 @@ public class ScanController {
     }
 
     @GetMapping
-    public List<Map<String, Object>> list() {
+    public List<Map<String, Object>> list(@RequestParam(required = false) Long triggerId) {
+        if (triggerId != null) {
+            return jdbc.sql(SELECT + " WHERE s.trigger_id = :t ORDER BY s.id DESC LIMIT 50").param("t", triggerId)
+                    .query(Rows.mapper(json)).list();
+        }
         return jdbc.sql(SELECT + " ORDER BY s.id DESC LIMIT 50").query(Rows.mapper(json)).list();
     }
 

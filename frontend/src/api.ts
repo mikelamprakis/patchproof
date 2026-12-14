@@ -155,7 +155,29 @@ export type ScanRun = {
   attempts: AttemptSummary[] | null;
   reports: ("SUMMARY" | "FAILURES")[] | null;
   emails: EmailDelivery[] | null;
+  triggerId: number | null;
+  triggerName: string | null;
+  notice: string | null;
 };
+
+export type TriggerMode = "SCHEDULED" | "CONTINUOUS";
+export type Trigger = {
+  id: number;
+  name: string;
+  mode: TriggerMode;
+  enabled: boolean;
+  repositoryIds: number[] | null;   // null: every enabled repository
+  cron: string | null;
+  timezone: string;
+  pollMinutes: number | null;
+  remediate: boolean;
+  recipients: string[] | null;      // null: the operators configured on the server
+  nextRunAt: string | null;
+  lastFiredAt: string | null;
+  lastRunId: number | null;
+  lastNote: string | null;
+};
+export type TriggerSettings = Omit<Trigger, "id" | "nextRunAt" | "lastFiredAt" | "lastRunId" | "lastNote">;
 
 export type Outcome = "PR_READY" | "PR_DRAFT" | "BLOCKED" | "NO_ACTION" | "SKIPPED" | "FAILED";
 
@@ -307,7 +329,12 @@ export const api = {
     return request<Finding[]>("GET", `/api/findings?${q}`);
   },
   finding: (id: string) => request<FindingDetail>("GET", `/api/findings/${id}`),
-  scans: () => request<ScanRun[]>("GET", "/api/scans"),
+  scans: (triggerId?: number) => request<ScanRun[]>("GET", triggerId ? `/api/scans?triggerId=${triggerId}` : "/api/scans"),
+  triggers: () => request<Trigger[]>("GET", "/api/triggers"),
+  createTrigger: (t: TriggerSettings) => request<Trigger>("POST", "/api/triggers", t),
+  updateTrigger: (id: number, t: TriggerSettings) => request<Trigger>("PUT", `/api/triggers/${id}`, t),
+  deleteTrigger: (id: number) => request<void>("DELETE", `/api/triggers/${id}`),
+  runTrigger: (id: number) => request<{ runId: number }>("POST", `/api/triggers/${id}/run`),
   scan: (id: string) => request<ScanRun>("GET", `/api/scans/${id}`),
   startScan: (repositoryIds: number[], remediate: boolean) =>
     request<ScanRun>("POST", "/api/scans", { repositoryIds, remediate }),

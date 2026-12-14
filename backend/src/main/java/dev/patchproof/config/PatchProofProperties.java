@@ -18,6 +18,7 @@ public record PatchProofProperties(
         @DefaultValue GitHub github,
         @DefaultValue Registry registry,
         @DefaultValue Notifications notifications,
+        @DefaultValue Triggers triggers,
         @DefaultValue Demo demo) {
 
     /** OSV API client. Point base-url at the demo mock to replay recorded fixtures. */
@@ -109,6 +110,16 @@ public record PatchProofProperties(
     public record Notifications(
             @DefaultValue List<String> recipients,
             @DefaultValue("PatchProof <patchproof@localhost>") String from) {}
+
+    /**
+     * Scheduled and continuous triggers. The scheduler looks for due triggers every tick; a new default-branch
+     * inventory brings a continuous trigger's next check forward to change-delay from now.
+     */
+    public record Triggers(
+            @DefaultValue("true") boolean enabled,
+            @DefaultValue("30s") Duration tick,
+            @DefaultValue("5") int minPollMinutes,
+            @DefaultValue("30s") Duration changeDelay) {}
 
     public record Demo(@DefaultValue MockOsv mockOsv, @DefaultValue MockGitHub mockGithub) {}
 

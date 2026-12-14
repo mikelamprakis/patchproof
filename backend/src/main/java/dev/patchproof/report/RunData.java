@@ -3,6 +3,7 @@ package dev.patchproof.report;
 import dev.patchproof.remediation.RemediationModel.Build;
 import dev.patchproof.remediation.RemediationModel.Plan;
 import dev.patchproof.remediation.RemediationModel.Verification;
+import dev.patchproof.scan.RunCoordinator;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -20,10 +21,20 @@ public class RunData {
     public record RepoResult(long repoId, String repository, String commit, String scanStatus, String scanNote,
                              Long attemptId, String attemptStatus, String outcome, String error, Plan plan,
                              Verification verification, Build build, Integer prNumber, String prUrl, Boolean prDraft,
-                             List<FindingRow> findings) {}
+                             List<FindingRow> findings, List<NewWork> newWork) {}
 
+    /** What this run found that is new: OPENED, REOPENED (vulnerable again) or FIX_ANNOUNCED. */
+    public record NewWork(String event, String advisoryId, String packageName, String version,
+                          List<String> fixedVersions) {}
+
+    /** recipients: this run's email recipients, or null for the configured operator recipients. */
     public record Run(long id, String trigger, String requestedBy, Instant requestedAt, Instant startedAt,
-                      boolean remediate, List<RepoResult> repositories) {}
+                      boolean remediate, List<RepoResult> repositories, List<String> recipients) {
+
+        public int newWorkCount() {
+            return repositories.stream().mapToInt(r -> r.newWork().size()).sum();
+        }
+    }
 
     private final JdbcClient jdbc;
     private final ObjectMapper json;
@@ -35,10 +46,11 @@ public class RunData {
 
     public Run load(long runId) {
         var head = jdbc.sql("""
-                        SELECT trigger, requested_by, requested_at, started_at, remediate FROM scan_run WHERE id = :id""")
+                        SELECT trigger, requested_by, requested_at, started_at, remediate, recipients::text
+                        FROM scan_run WHERE id = :id""")
                 .param("id", runId).query((rs, n) -> new Object[] {rs.getString(1), rs.getString(2),
                         rs.getTimestamp(3).toInstant(), rs.getTimestamp(4) == null ? null : rs.getTimestamp(4).toInstant(),
-                        rs.getBoolean(5)}).single();
+                        rs.getBoolean(5), rs.getString(6)}).single();
         List<RepoResult> repos = jdbc.sql("""
                         SELECT sr.repository_id, r.full_name, d.commit_sha, sr.status, sr.note,
                                a.id AS attempt_id, a.status AS attempt_status, a.outcome, a.error,
@@ -56,16 +68,30 @@ public class RunData {
                         rs.getString("outcome"), rs.getString("error"),
                         parse(rs.getString("plan"), Plan.class), parse(rs.getString("verification"), Verification.class),
                         parse(rs.getString("build"), Build.class), (Integer) rs.getObject("number"), rs.getString("url"),
-                        (Boolean) rs.getObject("draft"), List.of()))
+                        (Boolean) rs.getObject("draft"), List.of(), List.of()))
                 .list();
         List<RepoResult> withFindings = new ArrayList<>();
         for (RepoResult r : repos) {
             withFindings.add(new RepoResult(r.repoId(), r.repository(), r.commit(), r.scanStatus(), r.scanNote(),
                     r.attemptId(), r.attemptStatus(), r.outcome(), r.error(), r.plan(), r.verification(), r.build(),
-                    r.prNumber(), r.prUrl(), r.prDraft(), findings(r.repoId())));
+                    r.prNumber(), r.prUrl(), r.prDraft(), findings(r.repoId()), newWork(runId, r.repoId())));
         }
         return new Run(runId, (String) head[0], (String) head[1], (Instant) head[2], (Instant) head[3],
-                (Boolean) head[4], withFindings);
+                (Boolean) head[4], withFindings, head[5] == null ? null : strings((String) head[5]));
+    }
+
+    private List<NewWork> newWork(long runId, long repoId) {
+        return jdbc.sql("""
+                        SELECT DISTINCT ON (f.id) e.type, f.canonical_advisory_id, f.package_name, f.version,
+                               f.fixed_versions::text AS fixes
+                        FROM finding_event e JOIN finding f ON f.id = e.finding_id
+                        WHERE e.scan_run_id = :run AND f.repository_id = :repo AND e.type IN (:types)
+                          AND f.status = 'OPEN'
+                        ORDER BY f.id, e.id""")
+                .param("run", runId).param("repo", repoId).param("types", RunCoordinator.ACTIONABLE_EVENTS)
+                .query((rs, n) -> new NewWork(rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4),
+                        strings(rs.getString("fixes"))))
+                .list();
     }
 
     private List<FindingRow> findings(long repoId) {
