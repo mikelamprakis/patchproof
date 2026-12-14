@@ -1,0 +1,8 @@
+PatchProof
+Copyright 2026 Mike Lamprakis and the PatchProof contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+demo/osv-fixtures contains vulnerability records recorded from the OSV database (https://osv.dev),
+which publishes them under the Creative Commons Attribution 4.0 International license (CC-BY-4.0)
+or the license stated by each record's original source.

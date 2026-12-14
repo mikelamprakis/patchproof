@@ -1,26 +1,61 @@
 # PatchProof
 
-Detects known vulnerabilities in the dependencies of selected GitHub repositories, prepares verified upgrade PRs
-and emails operators a report. See `CLAUDE.md` for the full product brief.
+Free, open-source and self-hosted: PatchProof watches the GitHub repositories you pick for dependencies with
+known vulnerabilities, prepares upgrade pull requests it has built and tested, and emails you a report.
 
-**Status: milestones 1 (detection) and 2 (manual remediation, fully local) are done.** Maven inventories are
-imported from CI and matched against OSV. A manual run can then patch each repository on an isolated branch,
-re-resolve and re-check it against OSV, build and test it in a container, open a ready or draft PR with a commit
-status on the exact candidate SHA, record blockers when no fixed release exists, write a run report and a failure
-report, and email operators. Milestone 2 runs against a mock GitHub and local bare git repositories. The real
-GitHub App (installation tokens, webhooks) is still to come (see [Roadmap](#roadmap)).
+- **Detect.** It takes each repository's resolved Maven dependency tree (direct and transitive) and matches it
+  against [OSV](https://osv.dev). New advisories are caught even when the code has not changed.
+- **Patch and verify.** For each vulnerable package it picks a published fixed version, upgrades it on an
+  isolated branch, re-resolves to prove the vulnerability is gone, and builds and tests the repository in a
+  sandboxed container.
+- **Publish.** It opens one pull request per repository: ready for review when the build passes, a draft when it
+  fails. It records a blocker when no fixed release exists, writes a run report and a failure report, and emails
+  operators.
+- **Your server, your keys.** It runs on your machine as its own private GitHub App, created in one click.
+  Nothing goes to a third-party service except GitHub and the public OSV API.
 
-## Self-host it
+## Quickstart
+
+You need Docker (Engine 26 or newer, with Compose).
 
 ```bash
-cp deploy/.env.example deploy/.env      # set POSTGRES_PASSWORD
+git clone https://github.com/mikelamprakis/patchproof && cd patchproof
+cp deploy/.env.example deploy/.env      # set POSTGRES_PASSWORD, e.g. to the output of: openssl rand -hex 24
 docker compose -f deploy/compose.yaml up -d --build
 docker compose -f deploy/compose.yaml logs patchproof | grep -A1 "setup code"
 ```
 
-Then open http://localhost:8080/setup and connect GitHub in one click. Only Docker is needed. Read
-[docs/self-hosting.md](docs/self-hosting.md) for volumes, backups, the Docker socket, TLS and email.
-The sections below are for developing PatchProof and running its demos.
+1. Open http://localhost:8080/setup and enter the setup code from the log.
+2. **Create the app on GitHub.** GitHub creates a private GitHub App on your account and hands its keys straight
+   back to PatchProof. There is nothing to copy or download.
+3. **Sign in with GitHub**, then **choose repositories** to install it on. PatchProof syncs them and takes their
+   dependency inventories.
+4. Open **Findings** to see the vulnerabilities. On **Repositories**, select repositories and click **Run now**
+   to get verified upgrade pull requests.
+
+To run it on a server, with TLS, webhooks and email, see [docs/self-hosting.md](docs/self-hosting.md).
+
+## Status
+
+Early, and Maven only for now. Done:
+
+- detection (milestone 1);
+- manual remediation with verified pull requests and reports (milestone 2);
+- the GitHub App with one-click setup, tested against a real repository;
+- self-hosting with Docker Compose.
+
+Next:
+
+- scheduled and continuous runs (milestone 3);
+- an AI repair loop and cross-service integration tests (milestone 4);
+- npm and Python (milestone 5).
+
+See the [Roadmap](#roadmap) and `CLAUDE.md` for the full product brief.
+
+Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privately as
+described in [SECURITY.md](SECURITY.md). Licensed under the [Apache License 2.0](LICENSE).
+
+The rest of this README is for developing PatchProof and running its local demos.
 
 ## Layout
 
@@ -444,7 +479,7 @@ the script invokes explicitly). Uploads for other refs are stored but do not rep
   - [x] one-click GitHub App setup (manifest flow, setup code, owner-only credential storage, claim on first sign-in);
   - [x] production Docker Compose: one image (dashboard bundled), PostgreSQL, data and work volumes, builds in
         sibling containers that mount only their working copy (`docs/self-hosting.md`);
-  - [ ] license, quickstart, contributing and security policy;
+  - [x] license (Apache-2.0), quickstart, contributing guide and security policy;
   - [ ] optional: run as a scheduled GitHub Action, with no server.
 - [ ] **M3 Scheduled & continuous** triggers, advisory polling, cross-trigger dedup.
 - [ ] **M4 AI repair loop & cross-service integration tests.**
@@ -452,3 +487,8 @@ the script invokes explicitly). Uploads for other refs are stored but do not rep
 
 Still open: parent/BOM bumps (instead of managed pins) and
 release-note evidence are not implemented; build-SBOM association is deferred.
+
+## License
+
+Copyright 2026 Mike Lamprakis and the PatchProof contributors. Licensed under the
+[Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) for the OSV fixture data in `demo/`.
