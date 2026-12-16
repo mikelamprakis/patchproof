@@ -16,12 +16,22 @@ public final class IntegrationModel {
      * @param suite          optional test command, run after the handshakes
      * @param allowInternet  off: the containers can only reach each other
      * @param startupSeconds how long each container may take to become ready
+     * @param ci             set: run in CI; services then only have a name and a repository
      */
     public record Config(List<Service> services, List<Dependency> dependencies, List<Handshake> handshakes, Suite suite,
-                         Boolean allowInternet, Integer startupSeconds) {}
+                         Boolean allowInternet, Integer startupSeconds, Ci ci) {}
+
+    /**
+     * Run in the operator's CI instead of containers: a GitHub Actions workflow builds and starts the services.
+     *
+     * @param workflow file name in .github/workflows
+     * @param ref      branch to run the workflow from; null for the default branch
+     * @param compare  after a failure, run once more without the upgrade
+     */
+    public record Ci(long repositoryId, String workflow, String ref, Integer timeoutMinutes, Boolean compare) {}
 
     /** name is also the host name the other containers use. artifact: path of the jar, or null to find it. */
-    public record Service(String name, long repositoryId, int port, String healthPath, Map<String, String> env,
+    public record Service(String name, long repositoryId, Integer port, String healthPath, Map<String, String> env,
                           String artifact) {}
 
     public record Dependency(String name, String image, int port, Map<String, String> env) {}
@@ -45,7 +55,8 @@ public final class IntegrationModel {
      */
     public record Result(long runId, Long setupId, String setupName, int setupVersion, boolean required, String status,
                          String failedStage, String note, List<TestedService> services, List<Check> checks,
-                         SuiteResult suite, String withoutUpgrade, List<String> errorExcerpt, long durationMs) {
+                         SuiteResult suite, String withoutUpgrade, List<String> errorExcerpt, long durationMs,
+                         CiRun ci) {
 
         public boolean passed() {
             return "PASSED".equals(status);
@@ -73,6 +84,9 @@ public final class IntegrationModel {
     /** status: PASSED, FAILED or NOT_RUN. */
     public record Check(String name, String service, String request, String status, int expectedStatus,
                         Integer actualStatus, List<String> failures, String response, long durationMs) {}
+
+    /** The workflow run that carried out the test. conclusion: GitHub's, null when it did not finish. */
+    public record CiRun(String repository, String workflow, Long runId, String url, String conclusion, List<String> failedSteps) {}
 
     public record SuiteResult(String repository, String command, String status, long durationMs) {}
 }

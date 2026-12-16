@@ -1,4 +1,4 @@
-import { CheckCircle, CircleNotch, Clock, MinusCircle, PlugsConnected, Prohibit, XCircle } from "@phosphor-icons/react";
+import { ArrowSquareOut, CheckCircle, CircleNotch, Clock, MinusCircle, PlugsConnected, Prohibit, XCircle } from "@phosphor-icons/react";
 import type { IntegrationResult, IntegrationRunStatus } from "../api";
 import { shortSha } from "./ui";
 
@@ -60,6 +60,15 @@ export function IntegrationResultView({ result: r, heading = true }: { result: I
         </ul>
       )}
 
+      {r.ci && (
+        <p className="wrap-anywhere">
+          Ran in CI: <code>{r.ci.workflow}</code> in {r.ci.repository}
+          {r.ci.url?.startsWith("http") && (
+            <> · <a href={r.ci.url} target="_blank" rel="noreferrer">Open workflow run <ArrowSquareOut size={14} aria-hidden /></a></>
+          )}
+        </p>
+      )}
+
       {r.suite && (
         <p className="wrap-anywhere">
           Test command <code>{r.suite.command}</code> in {r.suite.repository}:{" "}
@@ -87,10 +96,12 @@ export function IntegrationResultView({ result: r, heading = true }: { result: I
                   {s.image ? <code className="wrap-anywhere">{s.image}</code> : (
                     <>
                       <span className="wrap-anywhere">{s.repository}</span> at <code title={s.commit ?? ""}>{shortSha(s.commit)}</code>
-                      <div className="artifact">
-                        <code className="wrap-anywhere">{s.artifact}</code>
-                        <code className="digest" title={s.sha256 ?? ""}>sha256 {s.sha256?.slice(0, 16)}…</code>
-                      </div>
+                      {s.sha256 ? (
+                        <div className="artifact">
+                          <code className="wrap-anywhere">{s.artifact}</code>
+                          <code className="digest" title={s.sha256}>sha256 {s.sha256.slice(0, 16)}…</code>
+                        </div>
+                      ) : <div className="subtle">The workflow did not report the file it tested.</div>}
                     </>
                   )}
                 </dd>

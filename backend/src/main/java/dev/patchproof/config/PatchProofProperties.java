@@ -155,7 +155,8 @@ public record PatchProofProperties(
             @DefaultValue("512m") String memory,
             @DefaultValue("30s") Duration requestTimeout,
             @DefaultValue("15m") Duration suiteTimeout,
-            @DefaultValue("10m") Duration pullTimeout) {}
+            @DefaultValue("10m") Duration pullTimeout,
+            @DefaultValue("10s") Duration ciPollInterval) {}
 
     public record Demo(@DefaultValue MockOsv mockOsv, @DefaultValue MockGitHub mockGithub) {}
 

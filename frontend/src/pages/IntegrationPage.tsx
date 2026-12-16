@@ -1,6 +1,6 @@
 import { useState, type FormEvent, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { Pause, PencilSimple, Play, PlugsConnected, Plus, Terminal, Trash, Warning, X } from "@phosphor-icons/react";
+import { ArrowSquareOut, DownloadSimple, Pause, PencilSimple, Play, PlugsConnected, Plus, Terminal, Trash, Warning, X } from "@phosphor-icons/react";
 import {
   api, type ExpectationOp, type IntegrationRun, type IntegrationSettings, type IntegrationSetup, type Repository,
 } from "../api";
@@ -38,10 +38,10 @@ export function IntegrationPage() {
         )}
       </div>
 
-      {docker && !docker.available && (
+      {docker && !docker.available && (editing !== null || setups?.some((s) => s.environment === "CONTAINERS")) && (
         <div className="alert warn-soft" role="status" style={{ marginBottom: 16 }}>
           <Warning size={18} aria-hidden />
-          <div>{docker.reason} Tests cannot run until it is available, and required tests keep pull requests in draft.</div>
+          <div>{docker.reason} Tests in containers cannot run until it is available, and required ones keep pull requests in draft. Tests in your CI are not affected.</div>
         </div>
       )}
 
@@ -145,19 +145,21 @@ function SetupCard({ setup: s, repos, onEdit, onChanged }: {
           <dt>Services</dt>
           <dd>
             {c.services.map((x) => (
-              <div key={x.name} className="wrap-anywhere"><code>{x.name}</code> <span className="subtle">{repoName(x.repositoryId)}, port {x.port}</span></div>
+              <div key={x.name} className="wrap-anywhere"><code>{x.name}</code> <span className="subtle">{repoName(x.repositoryId)}{x.port !== null && `, port ${x.port}`}</span></div>
             ))}
             {c.dependencies.map((x) => (
               <div key={x.name} className="wrap-anywhere"><code>{x.name}</code> <span className="subtle">{x.image}, port {x.port}</span></div>
             ))}
           </dd>
+          <dt>Runs in</dt>
+          <dd className="wrap-anywhere">{c.ci ? <>Your CI: <code>{c.ci.workflow}</code> <span className="subtle">in {repoName(c.ci.repositoryId)}</span></> : "Containers"}</dd>
           <dt>Handshakes</dt>
           <dd>{c.handshakes.length ? c.handshakes.map((h) => h.name).join(", ") : "None"}</dd>
           {c.suite && <><dt>Test command</dt><dd className="wrap-anywhere"><code>{c.suite.command}</code> <span className="subtle">in {repoName(c.suite.repositoryId)}</span></dd></>}
           <dt>When</dt>
           <dd>{s.enabled ? "For every upgrade of these services, after its own build passes" : "Paused: upgrades are not tested"}</dd>
         </dl>
-        {last ? <LastRun run={last} /> : runs && <p className="subtle">Not tested yet. <strong>Test now</strong> runs the current versions, without an upgrade.</p>}
+        {last ? <LastRun run={last} ci={c.ci !== null} /> : runs && <p className="subtle">Not tested yet. <strong>Test now</strong> runs the current versions, without an upgrade.</p>}
         {runs && runs.length > 1 && (
           <details className="excerpt">
             <summary>Earlier tests ({runs.length - 1})</summary>
@@ -184,7 +186,7 @@ function RunLabel({ run: r }: { run: IntegrationRun }) {
   );
 }
 
-function LastRun({ run }: { run: IntegrationRun }) {
+function LastRun({ run, ci }: { run: IntegrationRun; ci: boolean }) {
   return (
     <div className="last-run" aria-live="polite">
       <div className="row" style={{ justifyContent: "space-between" }}>
@@ -195,7 +197,9 @@ function LastRun({ run }: { run: IntegrationRun }) {
           </a>
         )}
       </div>
-      {run.status === "RUNNING" && <p className="subtle">Building the current versions if needed, starting the containers, then making the handshakes.</p>}
+      {run.status === "RUNNING" && (run.ciUrl
+        ? <p className="subtle">Waiting for your workflow. <a href={run.ciUrl} target="_blank" rel="noreferrer">Follow it on GitHub <ArrowSquareOut size={14} aria-hidden /></a></p>
+        : <p className="subtle">{ci ? "Starting your workflow." : "Building the current versions if needed, starting the containers, then making the handshakes."}</p>)}
       {run.result && <IntegrationResultView result={run.result} heading={false} />}
     </div>
   );
@@ -241,7 +245,7 @@ function SetupForm({ setup, repos, onSaved, onCancel }: {
   const [name, setName] = useState(setup?.name ?? "");
   const [required, setRequired] = useState(setup?.required ?? true);
   const [services, setServices] = useState<ServiceDraft[]>(() => c ? c.services.map((s) => ({
-    key: key(), name: s.name, repositoryId: String(s.repositoryId), port: String(s.port), healthPath: s.healthPath ?? "",
+    key: key(), name: s.name, repositoryId: String(s.repositoryId), port: String(s.port ?? 8080), healthPath: s.healthPath ?? "",
     env: lines(s.env, "="), artifact: s.artifact ?? "",
   })) : [newService(), newService()]);
   const [dependencies, setDependencies] = useState<DependencyDraft[]>(() => c ? c.dependencies.map((d) => ({
@@ -255,6 +259,13 @@ function SetupForm({ setup, repos, onSaved, onCancel }: {
   const [suiteRepo, setSuiteRepo] = useState(c?.suite ? String(c.suite.repositoryId) : "");
   const [internet, setInternet] = useState(c?.allowInternet ?? false);
   const [startup, setStartup] = useState(String(c?.startupSeconds ?? 90));
+  const [where, setWhere] = useState<"CONTAINERS" | "CI">(setup?.environment ?? "CONTAINERS");
+  const [ciRepo, setCiRepo] = useState(c?.ci ? String(c.ci.repositoryId) : "");
+  const [workflow, setWorkflow] = useState(c?.ci?.workflow ?? "patchproof-integration.yml");
+  const [ciRef, setCiRef] = useState(c?.ci?.ref ?? "");
+  const [ciTimeout, setCiTimeout] = useState(String(c?.ci?.timeoutMinutes ?? 30));
+  const [compare, setCompare] = useState(c?.ci?.compare ?? true);
+  const ci = where === "CI";
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const choices = repos.filter((r) => !r.removedAt);
@@ -288,10 +299,10 @@ function SetupForm({ setup, repos, onSaved, onCancel }: {
         required,
         config: {
           services: services.map((s) => ({
-            name: s.name.trim(), repositoryId: Number(s.repositoryId), port: Number(s.port), healthPath: s.healthPath.trim() || null,
-            env: parseLines(s.env, "=", `environment of ${s.name}`), artifact: s.artifact.trim() || null,
+            name: s.name.trim(), repositoryId: Number(s.repositoryId), port: ci ? null : Number(s.port), healthPath: ci ? null : s.healthPath.trim() || null,
+            env: ci ? {} : parseLines(s.env, "=", `environment of ${s.name}`), artifact: ci ? null : s.artifact.trim() || null,
           })),
-          dependencies: dependencies.map((d) => ({
+          dependencies: ci ? [] : dependencies.map((d) => ({
             name: d.name.trim(), image: d.image.trim(), port: Number(d.port), env: parseLines(d.env, "=", `environment of ${d.name}`),
           })),
           handshakes: handshakes.map((h) => ({
@@ -299,9 +310,12 @@ function SetupForm({ setup, repos, onSaved, onCancel }: {
             body: h.body.trim() ? h.body : null, expectedStatus: Number(h.status),
             expectations: h.expectations.map((x) => ({ path: x.path.trim(), op: x.op, value: x.op === "EXISTS" ? null : x.value })),
           })),
-          suite: suiteCommand.trim() ? { repositoryId: Number(suiteRepo), command: suiteCommand.trim() } : null,
-          allowInternet: internet,
-          startupSeconds: Number(startup),
+          suite: !ci && suiteCommand.trim() ? { repositoryId: Number(suiteRepo), command: suiteCommand.trim() } : null,
+          allowInternet: ci ? null : internet,
+          startupSeconds: ci ? null : Number(startup),
+          ci: ci ? {
+            repositoryId: Number(ciRepo), workflow: workflow.trim(), ref: ciRef.trim() || null, timeoutMinutes: Number(ciTimeout), compare,
+          } : null,
         },
       };
     } catch (err) {
@@ -331,14 +345,65 @@ function SetupForm({ setup, repos, onSaved, onCancel }: {
           <div className="field">
             <span id="where-label">Where the services run</span>
             <div className="segmented" role="group" aria-labelledby="where-label">
-              <button type="button" aria-pressed="true">Containers</button>
-              <button type="button" aria-pressed="false" disabled>Your CI (not available yet)</button>
+              <button type="button" aria-pressed={!ci} onClick={() => setWhere("CONTAINERS")}>Containers</button>
+              <button type="button" aria-pressed={ci} onClick={() => setWhere("CI")}>Your CI</button>
             </div>
-            <span className="field-help">PatchProof starts them in a private network, tests them, and removes them.</span>
+            <span className="field-help">
+              {ci ? "PatchProof starts your GitHub Actions workflow. It builds or deploys the services your way."
+                : "PatchProof starts them in a private network, tests them, and removes them."}
+            </span>
           </div>
         </div>
 
-        <FormSection title="Services" help="Your own services. The upgraded one runs the new build; the others run the current version of their default branch. They reach each other by name, for example http://pricing:8080."
+        {ci && (
+          <fieldset className="form-section">
+            <legend>Workflow</legend>
+            <div className="item-grid">
+              <label className="field wide">
+                Repository with the workflow
+                <select value={ciRepo} onChange={(e) => setCiRepo(e.target.value)} required>
+                  <option value="" disabled>Pick a repository</option>
+                  {choices.map((r) => <option key={r.id} value={r.id}>{r.fullName}</option>)}
+                </select>
+              </label>
+              <label className="field wide">
+                Workflow file
+                <input type="text" className="mono" value={workflow} onChange={(e) => setWorkflow(e.target.value)} required />
+              </label>
+              <label className="field wide">
+                Branch
+                <input type="text" className="mono" value={ciRef} onChange={(e) => setCiRef(e.target.value)} placeholder="Default branch" />
+              </label>
+              <label className="field wide">
+                Minutes the workflow may take
+                <input type="number" min={1} max={180} value={ciTimeout} onChange={(e) => setCiTimeout(e.target.value)} required />
+              </label>
+              <label className="radio check full">
+                <input type="checkbox" checked={compare} onChange={(e) => setCompare(e.target.checked)} />
+                <span>
+                  Repeat a failed test without the upgrade
+                  <span className="field-help">Shows whether the upgrade is the cause. Uses a second workflow run.</span>
+                </span>
+              </label>
+            </div>
+            <div className="ci-start">
+              <strong>New to this? Start from our workflow</strong>
+              <ol>
+                <li>Save the workflow in <code>.github/workflows/</code> and the helper script in <code>.github/</code>, on the default branch.</li>
+                <li>Change the steps marked "yours" to the way your services are built and started.</li>
+                <li>Give the PatchProof GitHub App the permission Actions (read and write).</li>
+              </ol>
+              <div className="row">
+                <a className="btn btn-sm" href="/ci/patchproof-integration.yml" download><DownloadSimple size={16} aria-hidden /> Workflow</a>
+                <a className="btn btn-sm" href="/ci/patchproof.py" download><DownloadSimple size={16} aria-hidden /> Helper script</a>
+              </div>
+            </div>
+          </fieldset>
+        )}
+
+        <FormSection title="Services" help={ci
+          ? "The repositories this test is about. PatchProof tells the workflow the exact commit of each: the upgraded one, and the current commit of the others."
+          : "Your own services. The upgraded one runs the new build; the others run the current version of their default branch. They reach each other by name, for example http://pricing:8080."}
           add="Add service" onAdd={() => setServices((l) => [...l, newService()])}>
           {services.map((s, i) => (
             <Item key={s.key} title={s.name || `Service ${i + 1}`} onRemove={services.length > 1 ? () => drop(setServices, s.key) : undefined}>
@@ -355,6 +420,7 @@ function SetupForm({ setup, repos, onSaved, onCancel }: {
                   <input type="text" className="mono" value={s.name} onChange={(e) => renameService(s, e.target.value)} required
                     pattern="[a-z][a-z0-9\-]*" title="Lowercase letters, digits and dashes" maxLength={31} placeholder="orders" />
                 </label>
+                {!ci && (<>
                 <label className="field">
                   Port
                   <input type="number" min={1} max={65535} value={s.port} onChange={(e) => change(setServices, s.key, { port: e.target.value })} required />
@@ -372,12 +438,13 @@ function SetupForm({ setup, repos, onSaved, onCancel }: {
                   Environment variables
                   <textarea className="mono" rows={2} value={s.env} onChange={(e) => change(setServices, s.key, { env: e.target.value })} placeholder="PRICING_URL=http://pricing:8080" />
                 </label>
+                </>)}
               </div>
             </Item>
           ))}
         </FormSection>
 
-        <FormSection title="Supporting containers" help="Ready-made images your services need, such as a database. Optional."
+        {!ci && <FormSection title="Supporting containers" help="Ready-made images your services need, such as a database. Optional."
           add="Add container" onAdd={() => setDependencies((l) => [...l, { key: key(), name: "", image: "", port: "", env: "" }])}>
           {dependencies.map((d, i) => (
             <Item key={d.key} title={d.name || `Container ${i + 1}`} onRemove={() => drop(setDependencies, d.key)}>
@@ -402,12 +469,12 @@ function SetupForm({ setup, repos, onSaved, onCancel }: {
               </div>
             </Item>
           ))}
-        </FormSection>
+        </FormSection>}
         <p className="field-help">
-          Use throwaway values in environment variables and headers, never real passwords: every operator can see them here.
+          Use throwaway values in {ci ? "headers and bodies" : "environment variables and headers"}, never real passwords: every operator can see them here{ci ? ", and they are sent to your workflow" : ""}.
         </p>
 
-        <FormSection title="Handshakes" help="A request to one service, and the answer you expect. Call the service that depends on another one: calling orders, which then asks pricing, proves that the two still understand each other."
+        <FormSection title="Handshakes" help={`A request to one service, and the answer you expect. Call the service that depends on another one: calling orders, which then asks pricing, proves that the two still understand each other.${ci ? " Optional here: without handshakes, the workflow itself decides." : ""}`}
           add="Add handshake" onAdd={() => setHandshakes((l) => [...l, newHandshake()])}>
           {handshakes.map((h, i) => (
             <Item key={h.key} title={h.name || `Handshake ${i + 1}`} onRemove={() => drop(setHandshakes, h.key)}>
@@ -454,7 +521,7 @@ function SetupForm({ setup, repos, onSaved, onCancel }: {
           ))}
         </FormSection>
 
-        <fieldset className="form-section">
+        {!ci && <fieldset className="form-section">
           <legend>Your own test command</legend>
           <p className="field-help">
             Optional, for checks a handshake cannot express, such as Kafka or gRPC. It runs after the handshakes, with each
@@ -473,7 +540,7 @@ function SetupForm({ setup, repos, onSaved, onCancel }: {
               </select>
             </label>
           </div>
-        </fieldset>
+        </fieldset>}
 
         <fieldset className="form-section choice">
           <legend>When a test fails</legend>
@@ -487,7 +554,7 @@ function SetupForm({ setup, repos, onSaved, onCancel }: {
           </label>
         </fieldset>
 
-        <details className="excerpt">
+        {!ci && <details className="excerpt">
           <summary>Limits</summary>
           <div className="item-grid" style={{ marginTop: 8 }}>
             <label className="field wide">
@@ -502,7 +569,7 @@ function SetupForm({ setup, repos, onSaved, onCancel }: {
               </span>
             </label>
           </div>
-        </details>
+        </details>}
 
         {error && <ErrorAlert message={error} />}
         <div className="row">

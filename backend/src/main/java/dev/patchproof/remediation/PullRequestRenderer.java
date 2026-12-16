@@ -243,7 +243,8 @@ public final class PullRequestRenderer {
                     default -> "supporting container";
                 }).append(" | ").append(s.commit() == null ? "—" : "`" + s.commit().substring(0, 12) + "`").append(" | ")
                         .append(s.image() != null ? "`" + code(s.image()) + "`"
-                                : "`" + code(s.artifact()) + "` sha256 `" + s.sha256() + "`").append(" |\n");
+                                : s.sha256() == null ? "not reported by the workflow"
+                                : "`" + code(s.artifact() == null ? s.name() : s.artifact()) + "` sha256 `" + s.sha256() + "`").append(" |\n");
             }
             md.append("\n");
         }
@@ -255,6 +256,11 @@ public final class PullRequestRenderer {
                         .append(c.failures().isEmpty() ? "" : ": " + cell(String.join("; ", c.failures()))).append(" |\n");
             }
             md.append("\n");
+        }
+        if (t.ci() != null) {
+            String workflow = "workflow `" + code(t.ci().workflow()) + "` in " + cell(t.ci().repository());
+            md.append("Ran in CI: ").append(t.ci().url() == null || !t.ci().url().startsWith("http") ? workflow
+                    : workflow + " ([run](" + t.ci().url().replace(")", "%29") + "))").append("\n\n");
         }
         if (t.suite() != null) {
             md.append("Test command `").append(code(t.suite().command())).append("` in ").append(cell(t.suite().repository())).append(": ")

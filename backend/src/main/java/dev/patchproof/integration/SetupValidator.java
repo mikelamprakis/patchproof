@@ -1,5 +1,6 @@
 package dev.patchproof.integration;
 
+import dev.patchproof.integration.IntegrationModel.Ci;
 import dev.patchproof.integration.IntegrationModel.Config;
 import dev.patchproof.integration.IntegrationModel.Dependency;
 import dev.patchproof.integration.IntegrationModel.Expectation;
@@ -20,6 +21,8 @@ final class SetupValidator {
 
     private static final Pattern NAME = Pattern.compile("[a-z][a-z0-9-]{0,30}");
     private static final Pattern IMAGE = Pattern.compile("[a-zA-Z0-9][a-zA-Z0-9._/:@-]{0,254}");
+    private static final Pattern WORKFLOW = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,150}\\.ya?ml");
+    private static final Pattern REF = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._/-]{0,200}");
     private static final Pattern ENV = Pattern.compile("[A-Za-z_][A-Za-z0-9_]{0,99}");
     private static final Pattern HEADER = Pattern.compile("[A-Za-z0-9!#$%&'*+.^_`|~-]{1,100}");
     private static final Set<String> METHODS = Set.of("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS");
@@ -29,10 +32,15 @@ final class SetupValidator {
 
     static Config normalise(Config c) {
         check(c != null, "The setup is empty.");
+        Ci ci = c.ci() == null ? null : ci(c.ci());
         Set<String> hosts = new HashSet<>();
         List<Service> services = new ArrayList<>();
         for (Service s : list(c.services())) {
             String name = host(s.name(), hosts);
+            if (ci != null) {   // the workflow knows how to build and start it
+                services.add(new Service(name, s.repositoryId(), null, null, Map.of(), null));
+                continue;
+            }
             port(s.port(), name);
             String health = blankToNull(s.healthPath());
             check(health == null || path(health), "The health check of " + name + " must be a path such as /health.");
@@ -45,7 +53,7 @@ final class SetupValidator {
         check(services.size() <= 8, "A setup can have at most 8 services.");
 
         List<Dependency> dependencies = new ArrayList<>();
-        for (Dependency d : list(c.dependencies())) {
+        for (Dependency d : ci != null ? List.<Dependency>of() : list(c.dependencies())) {
             String name = host(d.name(), hosts);
             port(d.port(), name);
             String image = d.image() == null ? "" : d.image().strip();
@@ -93,6 +101,7 @@ final class SetupValidator {
         }
         check(handshakes.size() <= 50, "A setup can have at most 50 handshakes.");
 
+        if (ci != null) return new Config(services, dependencies, handshakes, null, null, null, ci);   // the workflow itself is a test too
         Suite suite = c.suite();
         if (suite != null && (suite.command() == null || suite.command().isBlank())) suite = null;
         if (suite != null) {
@@ -102,7 +111,17 @@ final class SetupValidator {
         check(!handshakes.isEmpty() || suite != null, "Add at least one handshake or a test command.");
         int startup = c.startupSeconds() == null ? 90 : c.startupSeconds();
         check(startup >= 5 && startup <= 600, "The startup time must be between 5 and 600 seconds.");
-        return new Config(services, dependencies, handshakes, suite, Boolean.TRUE.equals(c.allowInternet()), startup);
+        return new Config(services, dependencies, handshakes, suite, Boolean.TRUE.equals(c.allowInternet()), startup, null);
+    }
+
+    private static Ci ci(Ci c) {
+        String workflow = c.workflow() == null ? "" : c.workflow().strip().replaceFirst("^/?\\.github/workflows/", "");
+        check(WORKFLOW.matcher(workflow).matches(), "Give the file name of the workflow, such as patchproof-integration.yml.");
+        String ref = blankToNull(c.ref());
+        check(ref == null || (REF.matcher(ref).matches() && !ref.contains("..")), "The workflow branch is not a valid branch name.");
+        int timeout = c.timeoutMinutes() == null ? 30 : c.timeoutMinutes();
+        check(timeout >= 1 && timeout <= 180, "The workflow may take between 1 and 180 minutes.");
+        return new Ci(c.repositoryId(), workflow, ref, timeout, !Boolean.FALSE.equals(c.compare()));
     }
 
     private static String host(String value, Set<String> taken) {
@@ -113,8 +132,8 @@ final class SetupValidator {
         return name;
     }
 
-    private static void port(int port, String name) {
-        check(port >= 1 && port <= 65535, "The port of " + name + " must be between 1 and 65535.");
+    private static void port(Integer port, String name) {
+        check(port != null && port >= 1 && port <= 65535, "The port of " + name + " must be between 1 and 65535.");
     }
 
     private static Map<String, String> env(Map<String, String> env, String name) {

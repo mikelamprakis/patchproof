@@ -59,7 +59,8 @@ public class GitHubAppSetup {
 
     /** What a remediation needs; the installation token for each job is narrowed further (see GitHubAppAuth). */
     static final Map<String, String> PERMISSIONS = Map.of(
-            "contents", "write", "pull_requests", "write", "statuses", "write", "metadata", "read");
+            "contents", "write", "pull_requests", "write", "statuses", "write", "metadata", "read",
+            "actions", "write");   // start integration test workflows
     /** Installation events arrive without subscribing; these are the extra ones PatchProof acts on. */
     static final List<String> EVENTS = List.of("push");
 

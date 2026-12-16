@@ -33,11 +33,28 @@ class SetupValidatorTest {
         rejects(config(service("orders", null), handshake("/a b", Map.of())), "no spaces");
         rejects(config(service("orders", null), handshake("/", Map.of("X-A", "1\r\nX-B: 2"))), "invalid header");
         rejects(new Config(List.of(service("orders", null)), List.of(new Dependency("db", "--privileged", 5432, Map.of())),
-                List.of(handshake("/", Map.of())), null, null, null), "not a valid image");
+                List.of(handshake("/", Map.of())), null, null, null, null), "not a valid image");
         rejects(new Config(List.of(service("orders", null)), List.of(new Dependency("orders", "redis:7", 6379, Map.of())),
-                List.of(handshake("/", Map.of())), null, null, null), "Two containers are called orders");
-        rejects(new Config(List.of(service("orders", null)), null, List.of(), null, null, null), "at least one handshake or a test command");
-        rejects(new Config(List.of(), null, null, null, null, null), "at least one service");
+                List.of(handshake("/", Map.of())), null, null, null, null), "Two containers are called orders");
+        rejects(new Config(List.of(service("orders", null)), null, List.of(), null, null, null, null), "at least one handshake or a test command");
+        rejects(new Config(List.of(), null, null, null, null, null, null), "at least one service");
+    }
+
+    @Test
+    void keepsOnlyWhatAWorkflowNeeds() {
+        Config c = SetupValidator.normalise(ci("/.github/workflows/e2e.yml", null));
+        assertThat(c.ci()).isEqualTo(new IntegrationModel.Ci(7, "e2e.yml", null, 30, true));
+        assertThat(c.services().getFirst()).isEqualTo(new Service("orders", 1, null, null, Map.of(), null));
+        assertThat(c.dependencies()).isEmpty();
+        assertThat(c.handshakes()).isEmpty();
+        rejects(ci("../other/e2e.yml", null), "file name of the workflow");
+        rejects(ci("e2e.yml/dispatches?x=.yml", null), "file name of the workflow");
+        rejects(ci("e2e.yml", "main..evil"), "branch");
+    }
+
+    private static Config ci(String workflow, String ref) {
+        return new Config(List.of(service("orders", "x.jar")), List.of(new Dependency("db", "postgres:17", 5432, Map.of())), null,
+                new IntegrationModel.Suite(1, "mvn verify"), true, 10, new IntegrationModel.Ci(7, workflow, ref, null, null));
     }
 
     @Test
@@ -54,7 +71,7 @@ class SetupValidatorTest {
     }
 
     private static Config config(Service s, Handshake h) {
-        return new Config(List.of(s), null, List.of(h), null, null, null);
+        return new Config(List.of(s), null, List.of(h), null, null, null, null);
     }
 
     private static Service service(String name, String artifact) {

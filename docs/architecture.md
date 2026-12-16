@@ -10,11 +10,11 @@
 | `scan` | Scan runs (one model for manual/scheduled/continuous), pipeline job, finding reconciler |
 | `trigger` | Scheduled and continuous triggers (`run_trigger`): settings and validation, `TriggerScheduler` (fires due triggers), repository-change signal |
 | `repair` | Bounded AI repair of a broken build: `BuildRepairer` (the loop), `RepairPolicy` (readable and editable paths), `RepairModel` with Claude (`AnthropicRepairModel`, Java SDK), any OpenAI-compatible server (`OpenAiCompatibleRepairModel`) and recorded answers (`RecordedRepairModel`) |
-| `integration` | Cross-service tests: setups and runs (`IntegrationService`), one test (`IntegrationTester`), its containers (`ContainerEnvironment`), builds of current versions (`CurrentVersions`), answer checks (`Expectations`), `INTEGRATION_TEST` job for "Test now" |
+| `integration` | Cross-service tests: setups and runs (`IntegrationService`), one test (`IntegrationTester`), its containers (`ContainerEnvironment`) or workflow run (`CiTester`), builds of current versions (`CurrentVersions`), answer checks (`Expectations`), `INTEGRATION_TEST` job for "Test now" |
 | `jobs` | Durable PostgreSQL job queue with leases (`FOR UPDATE SKIP LOCKED`), retries, backoff |
 | `remediation` | Planner (fixed-version choice, registry check, blockers), POM editor, candidate verifier, Maven log analysis, `REMEDIATE` job, PR rendering |
 | `github` | GitHub App: JWT and installation tokens (`GitHubAppAuth`), app REST calls, `GITHUB_SYNC` job (installation and repository reconciliation), webhook endpoint with HMAC verification and delivery dedupe, Sign in with GitHub policy, status API, one-click app setup (`GitHubAppSetup`, manifest flow) and the effective app credentials (`GitHubAppCredentials`: configuration or stored by the setup) |
-| `scm` | Git working copies (CLI, per-command auth header), GitHub REST/GraphQL client |
+| `scm` | Git working copies (CLI, per-command auth header), GitHub REST/GraphQL client, GitHub Actions client (`GitHubActions`) |
 | `exec` | Command runner (clean env, timeouts, logs) and build runner (Docker sandbox or local) |
 | `report` | Run and failure reports (Markdown → sanitised HTML), `RUN_REPORT` job, email outbox and `EMAIL_DELIVERY` job |
 | `web` | Read models and operator endpoints for the dashboard |
@@ -244,6 +244,14 @@ FAILED →  the same test without the upgrade → "the upgrade causes this" or "
 - **Network.** `docker network create --internal` unless internet is allowed, and no published ports, so it works
   the same when PatchProof runs in a container itself. Handshake values reach curl as quoted config on stdin, never
   through a shell. The test command's container also joins the default network for Maven downloads.
+- **CI.** With `config.ci`, `CiTester` replaces the container steps. The candidate branch is pushed first, with a
+  pending commit status. `workflow_dispatch` (API version 2026-03-10) returns the run id, which is stored in
+  `integration_run` at once; PatchProof polls that run and cancels it on a timeout or when a restart left it behind.
+  A run is never started twice after an unclear answer: the test is `BLOCKED` instead. Expectations are not sent to
+  the workflow. It returns status and body per handshake in the artifact `patchproof-results`, and `judge` applies
+  the same rules as for containers. The artifact download's redirect is followed without the GitHub token.
+- **Actions permission.** Workflow calls use their own installation token (`actions: write` on one repository), so
+  apps without that permission keep working for everything else.
 - **Clean-up.** Containers and networks carry a label derived from the work directory. Leftovers of a crash are
   removed at the next start, without touching another instance's.
 

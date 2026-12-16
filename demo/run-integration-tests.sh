@@ -12,7 +12,10 @@
 #   docker compose up -d db mailpit
 #   (cd backend && mvn spring-boot:run -Dspring-boot.run.profiles=demo)
 #
-# Usage: demo/run-integration-tests.sh [--reset]   (--reset recreates this demo's bare repositories)
+# With --ci, the same test runs as a workflow instead of in containers: the script creates demo/shop-e2e from the
+# starter workflow in frontend/public/ci, and the mock GitHub executes it on this machine (needs java, mvn, python3).
+#
+# Usage: demo/run-integration-tests.sh [--ci] [--reset]   (--reset recreates this demo's bare repositories)
 set -euo pipefail
 
 BASE="${PATCHPROOF_URL:-http://localhost:8085}"
@@ -20,6 +23,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 GIT_ROOT="${PATCHPROOF_GIT_ROOT:-$ROOT/demo/.local-git}"
 WORK="$ROOT/.work/demo-ci"
 SERVICES=(shop-orders shop-pricing)
+CI=0
+[[ " $* " == *" --ci "* ]] && CI=1
 JAR="$(mktemp)"
 trap 'rm -f "$JAR"' EXIT
 
@@ -33,9 +38,9 @@ api() { # api METHOD PATH [JSON]
 }
 step() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 
-if [[ "${1:-}" == "--reset" ]]; then
-  step "Resetting the two sample services"
-  for name in "${SERVICES[@]}"; do rm -rf "$GIT_ROOT/demo/$name.git" "$WORK/$name"; done
+if [[ " $* " == *" --reset "* ]]; then
+  step "Resetting the sample repositories"
+  for name in "${SERVICES[@]}" shop-e2e; do rm -rf "$GIT_ROOT/demo/$name.git" "$WORK/$name"; done
 fi
 
 step "Checking PatchProof at $BASE"
@@ -45,7 +50,7 @@ refresh_csrf
 curl -fsS -b "$JAR" -c "$JAR" -X POST "$BASE/api/auth/login" -H "X-XSRF-TOKEN: $(xsrf)" \
   --data-urlencode username=operator --data-urlencode password=patchproof > /dev/null
 api GET /api/integration/status | json '"containers: available" if d["available"] else "containers: " + d["reason"]'
-[[ "$(api GET /api/integration/status | json 'd["available"]')" == "True" ]] || exit 1
+[[ $CI == 1 || "$(api GET /api/integration/status | json 'd["available"]')" == "True" ]] || exit 1
 api POST /api/demo/osv/scenario '{"scenario":"day1"}' > /dev/null
 api POST /api/demo/osv/outage '{"enabled":false}' > /dev/null
 
@@ -82,11 +87,33 @@ for name in "${SERVICES[@]}"; do
   PATCHPROOF_URL="$BASE" PATCHPROOF_TOKEN="$token" PATCHPROOF_REPO="$full" "$ROOT/demo/ci/upload-maven-tree.sh" "$WORK/$name"
 done
 
+PLACE=""
+if [[ $CI == 1 ]]; then
+  step "demo/shop-e2e: the starter workflow, unchanged"
+  bare="$GIT_ROOT/demo/shop-e2e.git"
+  if [[ ! -d "$bare" ]]; then
+    tmp="$(mktemp -d)"
+    mkdir -p "$tmp/.github/workflows"
+    cp "$ROOT/frontend/public/ci/patchproof-integration.yml" "$tmp/.github/workflows/"
+    cp "$ROOT/frontend/public/ci/patchproof.py" "$tmp/.github/"
+    git -C "$tmp" init -q -b main
+    git -C "$tmp" add -A
+    git -C "$tmp" -c user.name="Demo Dev" -c user.email=dev@example.invalid commit -q -m "PatchProof integration test"
+    git init -q --bare -b main "$bare"
+    git -C "$tmp" push -q "$bare" main
+    rm -rf "$tmp"
+  fi
+  E2E="$(api GET /api/repositories | json "next((r['id'] for r in d if r['fullName']=='demo/shop-e2e'), '')")"
+  if [[ -z "$E2E" ]]; then
+    E2E="$(api POST /api/repositories "{\"fullName\":\"demo/shop-e2e\",\"defaultBranch\":\"main\",\"cloneUrl\":\"file://$bare\"}" | json 'd["repository"]["id"]')"
+  fi
+  PLACE="\"ci\":{\"repositoryId\":$E2E,\"workflow\":\"patchproof-integration.yml\"},"
+fi
+
 step "Test setup \"Shop checkout\": both services, and one handshake through orders to pricing"
 SETUP="$(api GET /api/integration/setups | json "next((s['id'] for s in d if s['name']=='Shop checkout'), '')")"
-if [[ -z "$SETUP" ]]; then
-  SETUP="$(api POST /api/integration/setups "$(cat <<JSON
-{"name":"Shop checkout","required":true,"config":{
+CONFIG="$(cat <<JSON
+{"name":"Shop checkout","required":true,"config":{$PLACE
   "services":[
     {"name":"orders","repositoryId":${IDS[0]},"port":8080,"healthPath":"/health","env":{"PRICING_URL":"http://pricing:8080"}},
     {"name":"pricing","repositoryId":${IDS[1]},"port":8080,"healthPath":"/health"}],
@@ -95,7 +122,11 @@ if [[ -z "$SETUP" ]]; then
      "body":"{\"sku\": \"A1\", \"quantity\": 2}","expectedStatus":201,
      "expectations":[{"path":"total","op":"EQUALS","value":"19.98"}]}]}}
 JSON
-)" | json 'd["id"]')"
+)"
+if [[ -z "$SETUP" ]]; then
+  SETUP="$(api POST /api/integration/setups "$CONFIG" | json 'd["id"]')"
+else
+  api PUT "/api/integration/setups/$SETUP" "$CONFIG" > /dev/null
 fi
 echo "setup #$SETUP"
 

@@ -1,0 +1,96 @@
+# Integration test started by PatchProof. Save as .github/workflows/patchproof-integration.yml on the default branch,
+# next to .github/patchproof.py, and replace the steps marked "yours" with the way your services are built and run.
+#
+# The three inputs are fixed: PatchProof always sends them. The last step hands the answers back to PatchProof,
+# which compares them with what you expect on its Integration tests screen.
+name: PatchProof integration test
+run-name: "${{ inputs.patchproof_run }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      patchproof_run:
+        description: PatchProof's name for this test
+        required: true
+        type: string
+      services:
+        description: The repositories and exact commits to test (JSON)
+        required: true
+        type: string
+      handshakes:
+        description: The requests to make (JSON)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# One test at a time, so that a shared test environment is never used by two.
+concurrency:
+  group: patchproof-integration
+
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      PATCHPROOF_SERVICES: ${{ inputs.services }}
+      PATCHPROOF_HANDSHAKES: ${{ inputs.handshakes }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      # Puts every service at its exact commit in services/<name>. The workflow's own token reads this repository and
+      # public ones. For other private repositories, add a read-only token as the secret PATCHPROOF_CHECKOUT_TOKEN.
+      - name: Check out the services
+        env:
+          PATCHPROOF_CHECKOUT_TOKEN: ${{ secrets.PATCHPROOF_CHECKOUT_TOKEN || github.token }}
+        run: python3 .github/patchproof.py checkout
+
+      # Yours: build each service. "record" notes the SHA-256 of what you are about to test.
+      - name: Build the services
+        run: |
+          for name in pricing orders; do
+            (cd "services/$name" && mvn -B -ntp -DskipTests package)
+            python3 .github/patchproof.py record "$name" "services/$name"/target/*.jar
+          done
+
+      # Yours: start the services here, or deploy them to your test environment.
+      - name: Start the services
+        run: |
+          SERVER_PORT=18082 nohup java -jar services/pricing/target/*.jar > pricing.log 2>&1 &
+          echo $! > pricing.pid
+          SERVER_PORT=18081 PRICING_URL=http://localhost:18082 nohup java -jar services/orders/target/*.jar > orders.log 2>&1 &
+          echo $! > orders.pid
+          python3 .github/patchproof.py wait http://localhost:18082/health http://localhost:18081/health
+
+      # Yours: the address of each service, as <NAME>_URL in capitals ("my-api" becomes MY_API_URL).
+      - name: Make the handshakes
+        env:
+          ORDERS_URL: http://localhost:18081
+          PRICING_URL: http://localhost:18082
+        run: python3 .github/patchproof.py handshakes
+
+      # Yours, optional: run your own end-to-end tests here. A failing step fails the integration test.
+
+      - name: Stop the services
+        if: always()
+        run: |
+          for name in orders pricing; do
+            if [ -f "$name.pid" ]; then kill "$(cat "$name.pid")" 2>/dev/null || true; fi
+            if [ -f "$name.log" ]; then echo "--- $name ---"; tail -n 50 "$name.log"; fi
+          done
+
+      # Keep this name: PatchProof looks for it. The file holds the answers of your services.
+      - name: Hand the results back
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: patchproof-results
+          path: patchproof-results.json
+          if-no-files-found: ignore
+          retention-days: 3

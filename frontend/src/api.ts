@@ -263,7 +263,7 @@ export type Repair = {
 };
 
 export type IntegrationService = {
-  name: string; repositoryId: number; port: number; healthPath: string | null; env: Record<string, string>; artifact: string | null;
+  name: string; repositoryId: number; port: number | null; healthPath: string | null; env: Record<string, string>; artifact: string | null;
 };
 export type IntegrationDependency = { name: string; image: string; port: number; env: Record<string, string> };
 export type ExpectationOp = "EQUALS" | "CONTAINS" | "EXISTS";
@@ -282,14 +282,17 @@ export type IntegrationConfig = {
   dependencies: IntegrationDependency[];
   handshakes: Handshake[];
   suite: { repositoryId: number; command: string } | null;
-  allowInternet: boolean;
-  startupSeconds: number;
+  allowInternet: boolean | null;
+  startupSeconds: number | null;
+  /** Set: the test runs as a GitHub Actions workflow instead of in containers. */
+  ci: { repositoryId: number; workflow: string; ref: string | null; timeoutMinutes: number; compare: boolean } | null;
 };
 export type IntegrationRunStatus = "QUEUED" | "RUNNING" | "PASSED" | "FAILED" | "BLOCKED" | "NOT_RUN";
 export type IntegrationSetup = {
   id: number;
   name: string;
   enabled: boolean;
+  environment: "CONTAINERS" | "CI";
   required: boolean;
   version: number;
   config: IntegrationConfig;
@@ -312,6 +315,7 @@ export type IntegrationResult = {
   withoutUpgrade: IntegrationRunStatus | null;
   errorExcerpt: string[];
   durationMs: number;
+  ci?: { repository: string; workflow: string; runId: number | null; url: string | null; conclusion: string | null; failedSteps: string[] } | null;
 };
 export type IntegrationRun = {
   id: number;
@@ -320,6 +324,7 @@ export type IntegrationRun = {
   upgradedRepository: string | null;
   status: IntegrationRunStatus;
   result: IntegrationResult | null;
+  ciUrl: string | null;
   requestedBy: string | null;
   createdAt: string;
   startedAt: string | null;

@@ -45,11 +45,11 @@ Early, and Maven only for now. Done:
 - self-hosting with Docker Compose;
 - scheduled runs and continuous checks (milestone 3);
 - an optional, bounded AI repair of builds an upgrade breaks (milestone 4, part 1);
-- cross-service integration tests in containers, set up in the dashboard (milestone 4, part 2).
+- cross-service integration tests, in containers or in your own CI, set up in the dashboard (milestone 4, part 2).
 
 Next:
 
-- integration tests through your own CI workflow, then Kafka and gRPC handshakes;
+- Kafka and gRPC handshakes;
 - npm and Python (milestone 5).
 
 See the [Roadmap](#roadmap) and `CLAUDE.md` for the full product brief.
@@ -223,6 +223,9 @@ pricing), tests the current versions, then upgrades both:
 - `shop-orders` opens a **draft** PR: commons-text 1.10 turned off the URL lookup it reads prices with. The
   handshake gets a 502 instead of a 201, the commit status fails, and the failure report and email say why.
 
+Add `--ci` to run the same test as a GitHub Actions workflow. The script creates `demo/shop-e2e` from the starter
+workflow, and the mock GitHub runs it on your machine (this needs `java`, `mvn` and `python3`).
+
 See [Integration tests](#integration-tests) to set up your own.
 
 ## Run the GitHub App demo (fully local)
@@ -318,7 +321,10 @@ on and the recorded model, and runs the real Maven build. It asserts:
 
 `RepairPolicyTest` covers which paths may be read and edited.
 
-`IntegrationAcceptanceTest` runs the two shop services in real containers (skipped without Docker). It asserts the
+`CiTesterTest` covers what a workflow can hand back: wrong answers, wrong commits, nothing at all, or no end.
+
+`IntegrationAcceptanceTest` runs the two shop services in real containers (skipped without Docker), and then again
+through the starter workflow. It asserts the
 ready and draft outcomes above, that the tested jars have the digests of the verified builds, the commit statuses,
 the failure report and email, warning-only setups, and that no containers or networks are left behind.
 
@@ -440,7 +446,8 @@ and set the same secret in `patchproof.github.app.webhook-secret`, which overrid
    - **Webhook**: active. Set the URL to `https://<patchproof>/api/github/webhook` and use a long random secret
      (`openssl rand -hex 32`).
    - **Repository permissions**: *Contents* read and write (clone, push the candidate branch), *Pull requests*
-     read and write, *Commit statuses* read and write, *Metadata* read. No organization or account permissions.
+     read and write, *Commit statuses* read and write, *Metadata* read. For integration tests in your CI, also
+     *Actions* read and write. No organization or account permissions.
    - **Subscribe to events**: *Push* and *Repository*. Installation events are always sent.
    - **Where can this app be installed**: *Only on this account*, unless several accounts will use it.
 2. **Credentials.** On the app's page:
@@ -498,7 +505,7 @@ How PatchProof uses it:
 ### GitHub token (alternative)
 
 Repositories added by hand (not through the app) use one configured token with *Contents: write*,
-*Pull requests: write* and *Commit statuses: write*, for example a fine-grained PAT:
+*Pull requests: write* and *Commit statuses: write* (plus *Actions: write* for integration tests in your CI), for example a fine-grained PAT:
 
 ```yaml
 patchproof:
@@ -598,8 +605,13 @@ Guardrails:
 
 ### Integration tests
 
-Set these up on the **Integration tests** page. No configuration file is needed, only Docker on the machine that
-runs PatchProof. A test setup has:
+Set these up on the **Integration tests** page. No configuration file is needed. Each test setup runs in one of two
+places, with the same handshakes and the same results:
+
+- **Containers**: PatchProof starts the services itself. Needs only Docker on the machine that runs PatchProof.
+- **Your CI**: PatchProof starts a GitHub Actions workflow of yours, which builds or deploys the services.
+
+A test setup has:
 
 - **Services**: your repositories, each with a name, port, optional health check path and environment variables.
   They reach each other by name, such as `http://pricing:8080`. Each must build a jar that `java -jar` can start.
@@ -617,7 +629,7 @@ that build; the others run the current commit of their default branch, built onc
 |---|---|
 | Passed | Every handshake, and the test command if there is one, passed |
 | Failed | An answer was wrong, the test command failed, or the upgraded service did not start. The same test then runs without the upgrade, to tell whether the upgrade is the cause |
-| Could not run | Docker is missing, or another service does not build or start |
+| Could not run | Docker is missing, another service does not build or start, or the workflow could not be started, was cancelled, took too long or gave no results |
 | Not run | The upgrade did not pass its own build first |
 
 - **Isolation.** Each test has its own private network without internet access (a checkbox allows it). No ports
@@ -627,11 +639,38 @@ that build; the others run the current commit of their default branch, built onc
   throwaway values.
 - **What leaves PatchProof.** PRs, reports and emails name the handshakes, their results and the tested digests.
   Response bodies and container output stay in the dashboard.
-- **Not supported yet.** Running the tests in your own CI, Kafka and gRPC handshakes (use the test command), and
+- **Not supported yet.** Kafka and gRPC handshakes (use the test command or a step in your workflow), and
   testing several upgraded services together: each upgrade is tested against the current version of the others.
 
+#### In your own CI
+
+1. **Permission.** Give the PatchProof GitHub App the repository permission **Actions: read and write**, and accept
+   the change on the installation. Apps made with the one-click setup from now on have it already. PatchProof uses a
+   separate token for it, limited to the repository with the workflow.
+2. **Workflow.** On the setup form, choose **Your CI** and download the two files. Save
+   `patchproof-integration.yml` in `.github/workflows/` and `patchproof.py` in `.github/`, on the default branch of
+   any connected repository. Change the steps marked "yours" to build and start, or deploy, your services.
+3. **Private repositories.** The workflow's own token only reads its own repository. To check out other private
+   services, add a read-only token as the secret `PATCHPROOF_CHECKOUT_TOKEN`.
+
+What happens for each upgrade, after its own build passes:
+
+- PatchProof pushes the upgrade branch, sets the commit status to pending, and starts the workflow with the exact
+  commit of every service and the handshakes.
+- The workflow checks those commits out, starts the services, sends the handshakes and uploads the raw answers as the
+  artifact `patchproof-results`, kept for 3 days. Anyone who can read the repository can download it.
+- PatchProof compares the answers with what you expect. A green workflow with a wrong answer still fails, and so does
+  a workflow that fails for another reason, such as your own end-to-end tests in an extra step.
+- If the workflow reports a different commit than the one requested, the result does not count.
+
+The workflow builds the services itself, so it tests the exact commit but not the same file PatchProof built. The
+SHA-256 in the PR is the one the workflow reports. The upgraded code runs with whatever secrets you give the workflow.
+
+PatchProof runs one job at a time, so a shared test environment is never used by two tests. It also means that other
+work waits while a workflow runs; "Minutes the workflow may take" limits that.
+
 Limits are under `patchproof.integration`: `cpus` (1) and `memory` (512m) per service, `request-timeout` (30s),
-`suite-timeout` (15m), `pull-timeout` (10m), and `image`, the Java image that runs the services (default: the
+`suite-timeout` (15m), `pull-timeout` (10m), `ci-poll-interval` (10s), and `image`, the Java image that runs the services (default: the
 build image).
 
 ### Email
@@ -720,7 +759,9 @@ the script invokes explicitly). Uploads for other refs are stored but do not rep
     - the exact upgraded jar (by SHA-256) next to pinned current versions;
     - a failed test is repeated without the upgrade;
     - required or warning-only, shown in PRs, commit statuses, reports, email and the dashboard.
-  - [ ] integration tests through the team's own CI workflow;
+  - [x] the same tests through the team's own GitHub Actions workflow:
+    - exact commits and handshakes as inputs, answers judged by PatchProof, follows and cancels the exact run;
+    - starter workflow and helper script to download;
   - [ ] Kafka and gRPC handshakes, and several upgraded services tested together.
 - [ ] **M5 npm and Python adapters**, mixed-repo runs, resume after restart.
 

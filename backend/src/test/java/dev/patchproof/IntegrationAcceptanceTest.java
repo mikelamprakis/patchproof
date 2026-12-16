@@ -89,6 +89,7 @@ class IntegrationAcceptanceTest {
         registry.add("patchproof.demo.mock-github.git-root", GIT_ROOT::toString);
         registry.add("patchproof.work-dir", () -> TMP.resolve("work").toString());
         registry.add("patchproof.runner.mode", () -> "local");
+        registry.add("patchproof.integration.ci-poll-interval", () -> "200ms");
         registry.add("patchproof.jobs.worker-enabled", () -> "false");
         registry.add("patchproof.github.app.id", () -> "");
         registry.add("patchproof.data-dir", () -> System.getProperty("java.io.tmpdir") + "/patchproof-test-no-data");
@@ -111,6 +112,7 @@ class IntegrationAcceptanceTest {
     static void requireMaven() {
         Assumptions.assumeTrue(commandWorks("mvn", "-v"), "mvn is not on PATH");
         Assumptions.assumeTrue(commandWorks("docker", "version"), "docker is not running");
+        Assumptions.assumeTrue(commandWorks("python3", "--version"), "python3 is not on PATH");
     }
 
     @Test
@@ -189,6 +191,33 @@ class IntegrationAcceptanceTest {
         assertThat(warned.at("/integration/0/status").asString()).isEqualTo("FAILED");
         assertThat(warned.at("/integration/0/setupVersion").asInt()).isEqualTo(2);
 
+        // The same setup in the team's own CI: the starter workflow, unchanged, gives the same verdicts.
+        long e2e = e2eRepository();
+        call(put("/api/integration/setups/" + setupId), 400, ciSetup(orders, pricing, e2e, "../evil.yml"));
+        JsonNode moved = call(put("/api/integration/setups/" + setupId), 200, ciSetup(orders, pricing, e2e, ".github/workflows/patchproof-integration.yml"));
+        assertThat(moved.get("environment").asString()).isEqualTo("CI");
+        assertThat(moved.at("/config/ci/workflow").asString()).isEqualTo("patchproof-integration.yml");
+        call(post("/api/integration/setups/" + setupId + "/run"), 202, null);
+        worker.drain();
+        JsonNode inCi = call(get("/api/integration/setups/" + setupId + "/runs"), 200, null).get(0);
+        assertThat(inCi.at("/result/note").toString() + inCi.get("status").asString()).isEqualTo("nullPASSED");
+        assertThat(inCi.get("ciUrl").asString()).contains("/demo/shop-e2e/actions/runs/");
+
+        Map<String, JsonNode> viaCi = attempts(runWithRemediation(List.of(orders, pricing)));
+        JsonNode goodCi = viaCi.get("demo/shop-pricing");
+        assertThat(goodCi.get("outcome").asString()).isEqualTo("PR_READY");
+        assertThat(service(goodCi.at("/integration/0"), "pricing").get("commit").asString()).isEqualTo(goodCi.get("patchCommit").asString());
+        assertThat(service(goodCi.at("/integration/0"), "pricing").get("sha256").asString()).hasSize(64);
+        JsonNode badCi = viaCi.get("demo/shop-orders");
+        assertThat(badCi.get("outcome").asString()).isEqualTo("PR_DRAFT");
+        assertThat(badCi.at("/integration/0/withoutUpgrade").asString()).isEqualTo("PASSED");
+        assertThat(badCi.at("/integration/0/checks/0/failures/0").asString()).isEqualTo("answered with status 502, expected 201");
+        assertThat(badCi.at("/integration/0/ci/conclusion").asString()).isEqualTo("success");
+        JsonNode after = json.readTree(GIT_ROOT.resolve("mock-github.json").toFile());
+        assertThat(commitStatus(after, goodCi)).isEqualTo("success");
+        assertThat(commitStatus(after, badCi)).isEqualTo("failure");
+        assertThat(after.get("pulls").toString()).contains("Ran in CI: workflow `patchproof-integration.yml` in demo/shop-e2e");
+
         // Nothing is left behind.
         String owner = java.util.HexFormat.of().toHexDigits(TMP.resolve("work").toAbsolutePath().normalize().toString().hashCode());
         assertThat(run(TMP, "docker", "ps", "-aq", "--filter", "label=patchproof.integration=" + owner)).isBlank();
@@ -208,6 +237,32 @@ class IntegrationAcceptanceTest {
                         "expectations", List.of(Map.of("path", "total", "op", "EQUALS", "value", total)))))));
     }
 
+    private String ciSetup(long orders, long pricing, long e2e, String workflow) throws Exception {
+        return json.writeValueAsString(Map.of("name", "Shop checkout", "required", true, "config", Map.of(
+                "ci", Map.of("repositoryId", e2e, "workflow", workflow),
+                "services", List.of(Map.of("name", "orders", "repositoryId", orders), Map.of("name", "pricing", "repositoryId", pricing)),
+                "handshakes", List.of(Map.of("name", "Order gets a price", "service", "orders", "method", "POST", "path", "/orders",
+                        "body", "{\"sku\":\"A1\",\"quantity\":2}", "expectedStatus", 201,
+                        "expectations", List.of(Map.of("path", "total", "op", "EQUALS", "value", "19.98")))))));
+    }
+
+    /** A repository that holds only the starter workflow and its helper, exactly as PatchProof offers them. */
+    private long e2eRepository() throws Exception {
+        Path src = TMP.resolve("src-shop-e2e");
+        Path starter = Path.of("../frontend/public/ci").toAbsolutePath().normalize();
+        Files.createDirectories(src.resolve(".github/workflows"));
+        Files.copy(starter.resolve("patchproof-integration.yml"), src.resolve(".github/workflows/patchproof-integration.yml"));
+        Files.copy(starter.resolve("patchproof.py"), src.resolve(".github/patchproof.py"));
+        Path bare = GIT_ROOT.resolve("demo").resolve("shop-e2e.git");
+        run(src, "git", "init", "-q", "-b", "main");
+        run(src, "git", "add", "-A");
+        run(src, "git", "-c", "user.name=Dev", "-c", "user.email=dev@example.invalid", "commit", "-q", "-m", "init");
+        run(TMP, "git", "init", "-q", "--bare", "-b", "main", bare.toString());
+        run(src, "git", "push", "-q", bare.toString(), "main");
+        return call(post("/api/repositories"), 201, json.writeValueAsString(Map.of("fullName", "demo/shop-e2e", "defaultBranch", "main",
+                "cloneUrl", bare.toUri().toString().replaceFirst("/$", "")))).at("/repository/id").asLong();
+    }
+
     private JsonNode call(org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder request, int expected, String body) throws Exception {
         if (body != null) request.contentType(MediaType.APPLICATION_JSON).content(body);
         String out = mvc.perform(request.with(user("operator")).with(csrf())).andExpect(status().is(expected))
@@ -221,10 +276,11 @@ class IntegrationAcceptanceTest {
     }
 
     private static String commitStatus(JsonNode state, JsonNode attempt) {
+        String last = null;
         for (JsonNode s : state.get("statuses")) {
-            if (s.get("sha").asString().equals(attempt.get("patchCommit").asString())) return s.get("state").asString();
+            if (s.get("sha").asString().equals(attempt.get("patchCommit").asString())) last = s.get("state").asString();
         }
-        return null;
+        return last;
     }
 
     private static String content(MimeMessage m) throws Exception {

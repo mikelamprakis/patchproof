@@ -65,10 +65,13 @@ public class IntegrationTester {
     private final CommandRunner commands;
     private final BuildRunner builds;
     private final CurrentVersions current;
+    private final CiTester ci;
     private final PatchProofProperties props;
     private final String owner;
 
-    public IntegrationTester(CommandRunner commands, BuildRunner builds, CurrentVersions current, PatchProofProperties props) {
+    public IntegrationTester(CommandRunner commands, BuildRunner builds, CurrentVersions current, CiTester ci,
+                             PatchProofProperties props) {
+        this.ci = ci;
         this.commands = commands;
         this.builds = builds;
         this.current = current;
@@ -96,6 +99,7 @@ public class IntegrationTester {
         long started = System.nanoTime();
         Result result = once(r, r.candidate(), started);
         if (r.candidate() == null || !"FAILED".equals(result.status())) return result;
+        if (r.config().ci() != null && !r.config().ci().compare()) return result;
         note(r.log(), "The test failed. Running it again without the upgrade, to see whether the upgrade is the cause.");
         Result before = once(r, null, System.nanoTime());
         note(r.log(), "Without the upgrade: " + before.status().toLowerCase(Locale.ROOT));
@@ -107,11 +111,12 @@ public class IntegrationTester {
         String note = result.note() == null ? cause : result.note() + " " + cause;
         return new Result(result.runId(), result.setupId(), result.setupName(), result.setupVersion(), result.required(),
                 result.status(), result.failedStage(), note, result.services(), result.checks(), result.suite(),
-                before.status(), result.errorExcerpt(), millis(started));
+                before.status(), result.errorExcerpt(), millis(started), result.ci());
     }
 
     private Result once(Request r, Candidate candidate, long started) {
         Config c = r.config();
+        if (c.ci() != null) return ci.once(r, candidate, started);
         List<TestedService> tested = new ArrayList<>();
         List<Check> checks = new ArrayList<>();
         SuiteResult suite = null;
@@ -186,10 +191,10 @@ public class IntegrationTester {
         if (note != null) note(r.log(), status + ": " + note);
         // Show every configured handshake, also the ones that never ran.
         for (Handshake h : c.handshakes().subList(checks.size(), c.handshakes().size())) {
-            checks.add(new Check(h.name(), h.service(), h.method() + " " + h.path(), "NOT_RUN", h.expectedStatus(), null, List.of(), null, 0));
+            checks.add(notRun(h));
         }
         return new Result(r.runId(), r.setupId(), r.setupName(), r.setupVersion(), r.required(), status, stage, note,
-                tested, checks, suite, null, excerpt, millis(started));
+                tested, checks, suite, null, excerpt, millis(started), null);
     }
 
     // --- steps ---------------------------------------------------------------------------------------------------
@@ -267,19 +272,23 @@ public class IntegrationTester {
         Service s = c.services().stream().filter(x -> x.name().equals(h.service())).findFirst().orElseThrow();
         long t = System.nanoTime();
         var response = env.request(h.method(), "http://" + s.name() + ":" + s.port() + h.path(), h.headers(), h.body());
+        return judge(h, response.status(), response.body(), response.error(), millis(t));
+    }
+
+    static Check notRun(Handshake h) {
+        return new Check(h.name(), h.service(), h.method() + " " + h.path(), "NOT_RUN", h.expectedStatus(), null, List.of(), null, 0);
+    }
+
+    /** Compares one answer with what the operator expects. status is null when there was no answer. */
+    static Check judge(Handshake h, Integer status, String answer, String error, long durationMs) {
         List<String> failures = new ArrayList<>();
-        if (response.status() == null) {
-            failures.add("no response from " + s.name() + " (" + response.error() + ")");
-        } else {
-            if (response.status() != h.expectedStatus()) {
-                failures.add("answered with status " + response.status() + ", expected " + h.expectedStatus());
-            }
-            // After a wrong status the body is an error page; listing every missing field would only add noise.
-            else failures.addAll(Expectations.failures(response.body(), h.expectations()));
-        }
-        String body = response.body().length() > MAX_RESPONSE ? response.body().substring(0, MAX_RESPONSE) + "…" : response.body();
+        if (status == null) failures.add("no response from " + h.service() + " (" + error + ")");
+        else if (status != h.expectedStatus()) failures.add("answered with status " + status + ", expected " + h.expectedStatus());
+        // After a wrong status the body is an error page; listing every missing field would only add noise.
+        else failures.addAll(Expectations.failures(answer, h.expectations()));
+        String body = answer.length() > MAX_RESPONSE ? answer.substring(0, MAX_RESPONSE) + "…" : answer;
         return new Check(h.name(), h.service(), h.method() + " " + h.path(), failures.isEmpty() ? "PASSED" : "FAILED",
-                h.expectedStatus(), response.status(), failures, body.replace("\0", ""), millis(t));
+                h.expectedStatus(), status, failures, body.replace("\0", ""), durationMs);
     }
 
     private SuiteResult suite(ContainerEnvironment env, Config c, Candidate candidate, Path checkout, Path logFile) throws IOException {

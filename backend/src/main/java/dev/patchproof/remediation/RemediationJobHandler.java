@@ -175,6 +175,11 @@ public class RemediationJobHandler implements JobHandler {
                 stage(a, "TESTING");
                 var candidate = verification.passed() && build.passed() ? new IntegrationTester.Candidate(a.repoId(), repo.fullName(),
                         patchSha, a.baseCommit(), workingCopy, project, build.artifacts()) : null;
+                if (candidate != null && integration.needsPushedCommit(a.repoId())) {
+                    git.forcePush(cloneUrl, branch);
+                    github.createStatus(repo.fullName(), patchSha, "pending", "Integration tests are running",
+                            props.publicUrl() + "/scans/" + a.runId());
+                }
                 tests = integration.verify(a.id(), a.repoId(), candidate, logFile, heartbeat);
                 heartbeat.run();
             }

@@ -40,6 +40,9 @@ public class GitHubAppAuth {
     static final Map<String, String> REPO_PERMISSIONS = Map.of(
             "contents", "write", "pull_requests", "write", "statuses", "write", "metadata", "read");
 
+    /** A separate token for integration tests in CI, so that no other work can start workflows. */
+    static final Map<String, String> ACTIONS_PERMISSIONS = Map.of("actions", "write", "metadata", "read");
+
     private record Cached(String token, Instant expiresAt) {}
 
     private final GitHubAppCredentials credentials;
@@ -95,20 +98,26 @@ public class GitHubAppAuth {
 
     /** A token for the whole installation (listing its repositories). */
     public String installationToken(long installationId) {
-        return token(installationId, null);
+        return token(installationId, null, null);
     }
 
     /** A token limited to one repository and the remediation permissions. */
     public String repositoryToken(long installationId, String repoName) {
-        return token(installationId, repoName);
+        return token(installationId, repoName, REPO_PERMISSIONS);
+    }
+
+    /** A token limited to one repository's workflow runs. */
+    public String actionsToken(long installationId, String repoName) {
+        return token(installationId, repoName, ACTIONS_PERMISSIONS);
     }
 
     public void forget(long installationId) {
         cache.keySet().removeIf(k -> k.startsWith(installationId + "/"));
     }
 
-    private String token(long installationId, String repoName) {
-        String cacheKey = installationId + "/" + (repoName == null ? "*" : repoName);
+    private String token(long installationId, String repoName, Map<String, String> permissions) {
+        String cacheKey = installationId + "/" + (repoName == null ? "*" : repoName)
+                + (permissions == ACTIONS_PERMISSIONS ? "/actions" : "");
         Cached cached = cache.get(cacheKey);
         if (cached != null && cached.expiresAt().isAfter(clock.instant().plus(Duration.ofMinutes(5)))) {
             return cached.token();
@@ -116,7 +125,7 @@ public class GitHubAppAuth {
         Map<String, Object> body = new LinkedHashMap<>();
         if (repoName != null) {
             body.put("repositories", List.of(repoName));
-            body.put("permissions", REPO_PERMISSIONS);
+            body.put("permissions", permissions);
         }
         JsonNode res = http.post().uri("/app/installations/{id}/access_tokens", installationId)
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + appJwt())

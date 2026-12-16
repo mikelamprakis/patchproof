@@ -39,7 +39,7 @@ public class IntegrationService {
 
     private static final String RUNS = """
             SELECT r.id, r.setup_id, r.attempt_id, a.scan_run_id, p.full_name AS upgraded_repository, r.status,
-                   r.result::text AS result_json, r.requested_by, r.created_at, r.started_at, r.completed_at
+                   r.result::text AS result_json, r.ci_url, r.requested_by, r.created_at, r.started_at, r.completed_at
             FROM integration_run r
             LEFT JOIN remediation_attempt a ON a.id = r.attempt_id
             LEFT JOIN repository p ON p.id = a.repository_id""";
@@ -48,9 +48,12 @@ public class IntegrationService {
     private final ObjectMapper json;
     private final JobQueue jobs;
     private final IntegrationTester tester;
+    private final CiTester ci;
     private final Path workDir;
 
-    public IntegrationService(JdbcClient jdbc, ObjectMapper json, JobQueue jobs, IntegrationTester tester, PatchProofProperties props) {
+    public IntegrationService(JdbcClient jdbc, ObjectMapper json, JobQueue jobs, IntegrationTester tester, CiTester ci,
+                              PatchProofProperties props) {
+        this.ci = ci;
         this.jdbc = jdbc;
         this.json = json;
         this.jobs = jobs;
@@ -72,9 +75,9 @@ public class IntegrationService {
     public Map<String, Object> create(Settings s, String operator) {
         Config config = checked(s);
         long id = jdbc.sql("""
-                        INSERT INTO integration_setup (name, enabled, required, config, created_by)
-                        VALUES (:name, :enabled, :required, :config::jsonb, :by) RETURNING id""")
-                .param("name", s.name().strip()).param("enabled", !Boolean.FALSE.equals(s.enabled()))
+                        INSERT INTO integration_setup (name, enabled, environment, required, config, created_by)
+                        VALUES (:name, :enabled, :environment, :required, :config::jsonb, :by) RETURNING id""")
+                .param("name", s.name().strip()).param("environment", config.ci() == null ? "CONTAINERS" : "CI").param("enabled", !Boolean.FALSE.equals(s.enabled()))
                 .param("required", !Boolean.FALSE.equals(s.required())).param("config", json.writeValueAsString(config))
                 .param("by", operator).query(Long.class).single();
         return setup(id);
@@ -85,9 +88,9 @@ public class IntegrationService {
         Config config = checked(s);
         int n = jdbc.sql("""
                         UPDATE integration_setup SET name = :name, enabled = COALESCE(:enabled, enabled),
-                               required = COALESCE(:required, required), config = :config::jsonb,
+                               required = COALESCE(:required, required), config = :config::jsonb, environment = :environment,
                                version = version + 1, updated_at = now() WHERE id = :id""")
-                .param("name", s.name().strip()).param("enabled", s.enabled()).param("required", s.required())
+                .param("name", s.name().strip()).param("environment", config.ci() == null ? "CONTAINERS" : "CI").param("enabled", s.enabled()).param("required", s.required())
                 .param("config", json.writeValueAsString(config)).param("id", id).update();
         if (n == 0) throw notFound();
         return setup(id);
@@ -110,9 +113,16 @@ public class IntegrationService {
         Config config = SetupValidator.normalise(s.config());
         Set<Long> ids = new LinkedHashSet<>(config.services().stream().map(IntegrationModel.Service::repositoryId).toList());
         if (config.suite() != null) ids.add(config.suite().repositoryId());
+        if (config.ci() != null) {
+            ids.add(config.ci().repositoryId());
+            // GitHub accepts at most 65,535 characters of workflow inputs in total.
+            if (json.writeValueAsString(CiTester.requests(config.handshakes())).length() > 50_000) {
+                throw new IllegalArgumentException("These handshakes are too large to send to a workflow. Use shorter bodies.");
+            }
+        }
         int known = jdbc.sql("SELECT count(*) FROM repository WHERE id IN (:ids) AND removed_at IS NULL").param("ids", ids)
                 .query(Integer.class).single();
-        if (known != ids.size()) throw new IllegalArgumentException("Pick a connected repository for every service.");
+        if (known != ids.size()) throw new IllegalArgumentException("Pick a connected repository for every service, and for the workflow or test command.");
         return config;
     }
 
@@ -157,6 +167,7 @@ public class IntegrationService {
             stop(runId, "The setup was deleted before the test started.");
             return;
         }
+        ci.cancelLeftover(runId);   // a restart interrupted an earlier try
         Path log = workDir.resolve("integration").resolve("logs").resolve(runId + ".log");
         jdbc.sql("UPDATE integration_run SET status = 'RUNNING', started_at = now(), log_path = :log WHERE id = :id")
                 .param("log", log.toString()).param("id", runId).update();
@@ -169,7 +180,7 @@ public class IntegrationService {
                         UPDATE integration_run SET status = 'BLOCKED', completed_at = now(), result = :r::jsonb
                         WHERE id = :id AND status IN ('QUEUED', 'RUNNING')""")
                 .param("r", json.writeValueAsString(new Result(runId, null, null, 0, false, "BLOCKED", "environment", reason,
-                        List.of(), List.of(), null, null, List.of(), 0))).param("id", runId).update();
+                        List.of(), List.of(), null, null, List.of(), 0, null))).param("id", runId).update();
     }
 
     /**
@@ -177,6 +188,7 @@ public class IntegrationService {
      * says what happened. candidate is null when the upgrade does not build; the setups are then listed as not run.
      */
     public List<Result> verify(long attemptId, long repositoryId, IntegrationTester.Candidate candidate, Path log, Runnable heartbeat) {
+        jdbc.sql("SELECT id FROM integration_run WHERE attempt_id = :a").param("a", attemptId).query(Long.class).list().forEach(ci::cancelLeftover);
         jdbc.sql("DELETE FROM integration_run WHERE attempt_id = :a").param("a", attemptId).update();   // an earlier try
         List<Long> ids = jdbc.sql("SELECT id FROM integration_setup WHERE enabled AND config @> :match::jsonb ORDER BY name, id")
                 .param("match", "{\"services\":[{\"repositoryId\":" + repositoryId + "}]}").query(Long.class).list();
@@ -203,11 +215,16 @@ public class IntegrationService {
                 .param("match", "{\"services\":[{\"repositoryId\":" + repositoryId + "}]}").query(Integer.class).single() > 0;
     }
 
+    /** Whether a test of this repository runs in CI, which can only check out commits that are on GitHub. */
+    public boolean needsPushedCommit(long repositoryId) {
+        return jdbc.sql("SELECT count(*) FROM integration_setup WHERE enabled AND environment = 'CI' AND config @> :match::jsonb")
+                .param("match", "{\"services\":[{\"repositoryId\":" + repositoryId + "}]}").query(Integer.class).single() > 0;
+    }
+
     private static Result notRun(long run, Setup s) {
-        List<Check> checks = s.config().handshakes().stream().map(h -> new Check(h.name(), h.service(), h.method() + " " + h.path(),
-                "NOT_RUN", h.expectedStatus(), null, List.of(), null, 0)).toList();
+        List<Check> checks = s.config().handshakes().stream().map(IntegrationTester::notRun).toList();
         return new Result(run, s.id(), s.name(), s.version(), s.required(), "NOT_RUN", null,
-                "Skipped because the upgrade did not pass its own checks first.", List.of(), checks, null, null, List.of(), 0);
+                "Skipped because the upgrade did not pass its own checks first.", List.of(), checks, null, null, List.of(), 0, null);
     }
 
     private void finish(Result r) {
