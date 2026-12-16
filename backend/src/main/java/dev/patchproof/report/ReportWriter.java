@@ -39,8 +39,14 @@ public final class ReportWriter {
     public static boolean hasFailure(RepoResult r) {
         boolean buildFailed = r.build() != null && !r.build().passed();
         boolean verifyFailed = r.verification() != null && !r.verification().passed();
-        return buildFailed || verifyFailed || "FAILED".equals(r.outcome())
+        return buildFailed || verifyFailed || testProblem(r) != null || "FAILED".equals(r.outcome())
                 || List.of("FAILED", "INCOMPLETE").contains(r.scanStatus());
+    }
+
+    /** The first integration test that failed or could not run, required ones first. */
+    static dev.patchproof.integration.IntegrationModel.Result testProblem(RepoResult r) {
+        return r.tests().stream().filter(dev.patchproof.integration.IntegrationModel.Result::problem)
+                .min(java.util.Comparator.comparing(t -> !t.required())).orElse(null);
     }
 
     public static String summary(Run run, String failuresUrl) {
@@ -143,6 +149,10 @@ public final class ReportWriter {
                 md.append("\n**Automated repair:** ").append(repairStatus(r.repair())).append(". ")
                         .append(text(r.repair().note())).append("\n");
             }
+            if (!r.tests().isEmpty()) {
+                md.append("\n### Integration tests\n\n");
+                r.tests().forEach(t -> md.append(dev.patchproof.remediation.PullRequestRenderer.testSection(t)));
+            }
             if (r.error() != null) md.append("\n**Error:** ").append(text(r.error())).append("\n");
         }
         return md.toString();
@@ -167,7 +177,8 @@ public final class ReportWriter {
             if (r.build() != null && r.build().note() != null) md.append("- ").append(text(r.build().note())).append("\n");
             if (r.repair() == null || r.repair().attempts().isEmpty()) {
                 md.append("- Repairs attempted: none (")
-                        .append(r.repair() == null ? "automated compatibility repair is not enabled for this repository"
+                        .append(r.repair() == null ? r.build() != null && r.build().passed() ? "the build passes; automated repair covers build failures only"
+                                : "automated compatibility repair is not enabled for this repository"
                                 : text(r.repair().note()))
                         .append(")\n");
             } else {
@@ -182,6 +193,15 @@ public final class ReportWriter {
             if (r.attemptId() != null) {
                 md.append("- Log: [attempt #").append(r.attemptId()).append(" log](").append(publicUrl)
                         .append("/api/attempts/").append(r.attemptId()).append("/log)\n");
+            }
+            for (var t : r.tests()) {
+                if (!t.problem()) continue;
+                md.append("\n### Integration test\n\n").append(dev.patchproof.remediation.PullRequestRenderer.testSection(t));
+                if (!t.errorExcerpt().isEmpty()) {
+                    md.append("```text\n");
+                    t.errorExcerpt().forEach(l -> md.append(l.replace("```", "'''")).append("\n"));
+                    md.append("```\n");
+                }
             }
             if (r.build() != null && !r.build().errorExcerpt().isEmpty()) {
                 md.append("\n```text\n");
@@ -217,12 +237,21 @@ public final class ReportWriter {
             return "test".equals(r.build().failedStage()) ? "regression test failure" : "build failure";
         }
         if (r.verification() != null && !r.verification().passed()) return "verification failure";
+        if (testProblem(r) != null) {
+            var t = testProblem(r);
+            return ("FAILED".equals(t.status()) ? "integration test failure" : "integration test could not run")
+                    + (t.required() ? "" : " (warning only)");
+        }
         return "detection incomplete";
     }
 
     static String failedStage(RepoResult r) {
         if (r.build() != null && !r.build().passed() && r.build().failedStage() != null) return r.build().failedStage();
         if (r.verification() != null && !r.verification().passed()) return "verify";
+        if (testProblem(r) != null && !"FAILED".equals(r.outcome())) {
+            var t = testProblem(r);
+            return t.setupName() + (t.failedChecks().isEmpty() ? ", " + t.failedStage() : ": " + String.join(", ", t.failedChecks()));
+        }
         if ("FAILED".equals(r.outcome())) return r.attemptStatus() == null ? "remediation" : r.attemptStatus().toLowerCase();
         return "detection";
     }

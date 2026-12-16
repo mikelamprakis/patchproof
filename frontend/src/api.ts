@@ -262,11 +262,75 @@ export type Repair = {
   needsReview: string[];
 };
 
+export type IntegrationService = {
+  name: string; repositoryId: number; port: number; healthPath: string | null; env: Record<string, string>; artifact: string | null;
+};
+export type IntegrationDependency = { name: string; image: string; port: number; env: Record<string, string> };
+export type ExpectationOp = "EQUALS" | "CONTAINS" | "EXISTS";
+export type Handshake = {
+  name: string;
+  service: string;
+  method: string;
+  path: string;
+  headers: Record<string, string>;
+  body: string | null;
+  expectedStatus: number;
+  expectations: { path: string; op: ExpectationOp; value: string | null }[];
+};
+export type IntegrationConfig = {
+  services: IntegrationService[];
+  dependencies: IntegrationDependency[];
+  handshakes: Handshake[];
+  suite: { repositoryId: number; command: string } | null;
+  allowInternet: boolean;
+  startupSeconds: number;
+};
+export type IntegrationRunStatus = "QUEUED" | "RUNNING" | "PASSED" | "FAILED" | "BLOCKED" | "NOT_RUN";
+export type IntegrationSetup = {
+  id: number;
+  name: string;
+  enabled: boolean;
+  required: boolean;
+  version: number;
+  config: IntegrationConfig;
+  updatedAt: string;
+  lastRun: { id: number; attemptId: number | null; scanRunId: number | null; status: IntegrationRunStatus; createdAt: string; completedAt: string | null } | null;
+};
+export type IntegrationSettings = { name: string; enabled: boolean; required: boolean; config: IntegrationConfig };
+export type IntegrationResult = {
+  runId: number;
+  setupId: number | null;
+  setupName: string | null;
+  setupVersion: number;
+  required: boolean;
+  status: IntegrationRunStatus;
+  failedStage: string | null;
+  note: string | null;
+  services: { name: string; role: "CANDIDATE" | "CURRENT" | "DEPENDENCY"; repository: string | null; commit: string | null; artifact: string | null; sha256: string | null; image: string | null }[];
+  checks: { name: string; service: string; request: string; status: "PASSED" | "FAILED" | "NOT_RUN"; expectedStatus: number; actualStatus: number | null; failures: string[]; response: string | null; durationMs: number }[];
+  suite: { repository: string; command: string; status: string; durationMs: number } | null;
+  withoutUpgrade: IntegrationRunStatus | null;
+  errorExcerpt: string[];
+  durationMs: number;
+};
+export type IntegrationRun = {
+  id: number;
+  attemptId: number | null;
+  scanRunId: number | null;
+  upgradedRepository: string | null;
+  status: IntegrationRunStatus;
+  result: IntegrationResult | null;
+  requestedBy: string | null;
+  createdAt: string;
+  startedAt: string | null;
+  completedAt: string | null;
+};
+
 export type Attempt = {
   id: number;
   repositoryId: number;
   repository: string;
-  status: "PENDING" | "PLANNING" | "PATCHING" | "RESOLVING" | "BUILDING" | "REPAIRING" | "PUBLISHING" | "DONE";
+  status: "PENDING" | "PLANNING" | "PATCHING" | "RESOLVING" | "BUILDING" | "REPAIRING" | "TESTING" | "PUBLISHING" | "DONE";
   outcome: Outcome | null;
   baseCommit: string | null;
   branch: string | null;
@@ -275,6 +339,7 @@ export type Attempt = {
   verification: Verification | null;
   build: Build | null;
   repair: Repair | null;
+  integration: IntegrationResult[] | null;
   error: string | null;
   attempts: number;
   createdAt: string;
@@ -371,6 +436,14 @@ export const api = {
   updateTrigger: (id: number, t: TriggerSettings) => request<Trigger>("PUT", `/api/triggers/${id}`, t),
   deleteTrigger: (id: number) => request<void>("DELETE", `/api/triggers/${id}`),
   runTrigger: (id: number) => request<{ runId: number }>("POST", `/api/triggers/${id}/run`),
+  integrationStatus: () => request<{ available: boolean; reason: string | null }>("GET", "/api/integration/status"),
+  integrationSetups: () => request<IntegrationSetup[]>("GET", "/api/integration/setups"),
+  createIntegrationSetup: (s: IntegrationSettings) => request<IntegrationSetup>("POST", "/api/integration/setups", s),
+  updateIntegrationSetup: (id: number, s: IntegrationSettings) => request<IntegrationSetup>("PUT", `/api/integration/setups/${id}`, s),
+  enableIntegrationSetup: (id: number, enabled: boolean) => request<IntegrationSetup>("PUT", `/api/integration/setups/${id}/enabled`, { enabled }),
+  deleteIntegrationSetup: (id: number) => request<void>("DELETE", `/api/integration/setups/${id}`),
+  integrationRuns: (setupId: number) => request<IntegrationRun[]>("GET", `/api/integration/setups/${setupId}/runs`),
+  testIntegrationSetup: (id: number) => request<{ runId: number }>("POST", `/api/integration/setups/${id}/run`),
   scan: (id: string) => request<ScanRun>("GET", `/api/scans/${id}`),
   startScan: (repositoryIds: number[], remediate: boolean) =>
     request<ScanRun>("POST", "/api/scans", { repositoryIds, remediate }),

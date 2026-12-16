@@ -22,7 +22,8 @@ patchproof:
     base-url: http://localhost:${server.port}/mock-osv
   repair:
     # The demo replays recorded model answers, so it needs no API key. Set PATCHPROOF_REPAIR_PROVIDER=anthropic
-    # (and ANTHROPIC_API_KEY) to use Claude instead. Repositories still opt in one by one.
+    # (and ANTHROPIC_API_KEY) to use Claude, or openai (with PATCHPROOF_REPAIR_MODEL, and _BASE_URL/_API_KEY) for
+    # an OpenAI-compatible server. Repositories still opt in one by one.
     provider: ${PATCHPROOF_REPAIR_PROVIDER:recorded}
     recorded-file: ${PATCHPROOF_REPAIR_FIXTURE:../demo/repair-fixtures/recorded.json}
   demo:

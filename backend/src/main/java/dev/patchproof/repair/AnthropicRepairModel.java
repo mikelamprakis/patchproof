@@ -30,7 +30,7 @@ final class AnthropicRepairModel implements RepairModel {
     AnthropicRepairModel(String apiKey, String model, String effort) {
         this.client = apiKey == null || apiKey.isBlank() ? AnthropicOkHttpClient.fromEnv()
                 : AnthropicOkHttpClient.builder().apiKey(apiKey).build();
-        this.model = model;
+        this.model = model == null || model.isBlank() ? "claude-opus-5-5" : model;
         this.effort = OutputConfig.Effort.of(effort);
     }
 

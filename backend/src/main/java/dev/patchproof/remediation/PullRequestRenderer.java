@@ -1,5 +1,6 @@
 package dev.patchproof.remediation;
 
+import dev.patchproof.integration.IntegrationModel;
 import dev.patchproof.remediation.RemediationModel.Blocker;
 import dev.patchproof.remediation.RemediationModel.Build;
 import dev.patchproof.remediation.RemediationModel.Change;
@@ -24,8 +25,8 @@ public final class PullRequestRenderer {
     private PullRequestRenderer() {}
 
     public record Input(String repository, long runId, String runUrl, String baseCommit, String patchCommit,
-                        Plan plan, Verification verification, Build build, Repair repair, boolean ready,
-                        List<FindingInfo> findings) {}
+                        Plan plan, Verification verification, Build build, Repair repair,
+                        List<IntegrationModel.Result> tests, boolean ready, List<FindingInfo> findings) {}
 
     public static String title(Plan plan) {
         List<String> parts = plan.changes().stream()
@@ -34,7 +35,7 @@ public final class PullRequestRenderer {
         return t.length() > 120 ? "Security: upgrade " + parts.size() + " vulnerable dependencies" : t;
     }
 
-    public static List<String> draftReasons(Verification v, Build b, Repair repair) {
+    public static List<String> draftReasons(Verification v, Build b, Repair repair, List<IntegrationModel.Result> tests) {
         List<String> reasons = new ArrayList<>();
         if (!v.resolved()) reasons.add("the patched project could not be resolved");
         if (!v.stillPresent().isEmpty()) reasons.add("vulnerable versions are still resolved: " + String.join(", ", v.stillPresent()));
@@ -46,6 +47,11 @@ public final class PullRequestRenderer {
         }
         if (repair != null && repair.repaired() && !repair.needsReview().isEmpty()) {
             reasons.add("the automated repair changed files that need review: " + String.join(", ", repair.needsReview()));
+        }
+        for (IntegrationModel.Result t : tests) {
+            if (!t.blocksPullRequest() || "NOT_RUN".equals(t.status())) continue;
+            reasons.add("the required integration test \"" + t.setupName() + "\" " + ("FAILED".equals(t.status()) ? "failed" : "could not run")
+                    + (t.failedChecks().isEmpty() ? "" : " (" + String.join(", ", t.failedChecks()) + ")"));
         }
         return reasons;
     }
@@ -61,10 +67,11 @@ public final class PullRequestRenderer {
             md.append("**Status: ready for review.** The patched dependency tree no longer matches the targeted ")
                     .append("advisories and the build passed")
                     .append(in.repair() != null && in.repair().repaired() ? " after an automated compatibility repair (see Code changes)" : "")
-                    .append(".\n\n");
+                    .append(".").append(testSentence(in.tests())).append("\n\n");
         } else {
             md.append("**Status: draft.** Not ready because ")
-                    .append(String.join("; ", draftReasons(in.verification(), in.build(), in.repair()))).append(".\n\n");
+                    .append(String.join("; ", draftReasons(in.verification(), in.build(), in.repair(), in.tests()).stream()
+                            .map(PullRequestRenderer::cell).toList())).append(".\n\n");
         }
 
         md.append("### Upgrades\n\n| Package | From | To | Advisories | Change |\n|---|---|---|---|---|\n");
@@ -143,6 +150,11 @@ public final class PullRequestRenderer {
             }
         }
 
+        if (!in.tests().isEmpty()) {
+            md.append("\n### Integration tests\n\n");
+            in.tests().forEach(t -> md.append(testSection(t)));
+        }
+
         md.append("\n### Code changes\n\n");
         String versionFiles = in.plan().changes().stream().map(Change::file).distinct().map(f -> "`" + code(f) + "`")
                 .collect(Collectors.joining(", "));
@@ -203,6 +215,50 @@ public final class PullRequestRenderer {
                     + (a.failedStage() == null ? "" : " at " + a.failedStage());
             md.append("| ").append(a.number()).append(" | ").append(edits).append(" | ").append(cell(rebuild))
                     .append(" | ").append(cell(a.summary())).append(" |\n");
+        }
+        return md.toString();
+    }
+
+    private static String testSentence(List<IntegrationModel.Result> tests) {
+        if (tests.isEmpty()) return "";
+        if (tests.stream().allMatch(IntegrationModel.Result::passed)) return " The integration tests with its other services passed.";
+        return " An integration test that is set to warn only did not pass (see Integration tests).";
+    }
+
+    /**
+     * One integration test: exactly what ran, and each handshake. Response bodies and container output stay in the
+     * dashboard, because they can come from other, possibly private, repositories. Shared with the reports.
+     */
+    public static String testSection(IntegrationModel.Result t) {
+        StringBuilder md = new StringBuilder("**").append(cell(t.setupName())).append("** (version ").append(t.setupVersion()).append(", ")
+                .append(t.required() ? "required" : "warning only").append("): **").append(t.status().toLowerCase().replace('_', ' ')).append("**");
+        if (t.note() != null) md.append(". ").append(cell(t.note()));
+        md.append("\n\n");
+        if (!t.services().isEmpty()) {
+            md.append("| Service | Version | Commit | Artifact |\n|---|---|---|---|\n");
+            for (IntegrationModel.TestedService s : t.services()) {
+                md.append("| ").append(cell(s.name())).append(" | ").append(switch (s.role()) {
+                    case "CANDIDATE" -> "**this upgrade**";
+                    case "CURRENT" -> "current";
+                    default -> "supporting container";
+                }).append(" | ").append(s.commit() == null ? "—" : "`" + s.commit().substring(0, 12) + "`").append(" | ")
+                        .append(s.image() != null ? "`" + code(s.image()) + "`"
+                                : "`" + code(s.artifact()) + "` sha256 `" + s.sha256() + "`").append(" |\n");
+            }
+            md.append("\n");
+        }
+        if (!t.checks().isEmpty()) {
+            md.append("| Handshake | Request | Result |\n|---|---|---|\n");
+            for (IntegrationModel.Check c : t.checks()) {
+                md.append("| ").append(cell(c.name())).append(" | ").append(cell(c.service())).append(" `").append(code(c.request()))
+                        .append("` | ").append(c.status().toLowerCase().replace('_', ' '))
+                        .append(c.failures().isEmpty() ? "" : ": " + cell(String.join("; ", c.failures()))).append(" |\n");
+            }
+            md.append("\n");
+        }
+        if (t.suite() != null) {
+            md.append("Test command `").append(code(t.suite().command())).append("` in ").append(cell(t.suite().repository())).append(": ")
+                    .append(t.suite().status().toLowerCase().replace('_', ' ')).append("\n\n");
         }
         return md.toString();
     }

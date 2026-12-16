@@ -44,11 +44,12 @@ Early, and Maven only for now. Done:
 - the GitHub App with one-click setup, tested against a real repository;
 - self-hosting with Docker Compose;
 - scheduled runs and continuous checks (milestone 3);
-- an optional, bounded AI repair of builds an upgrade breaks (milestone 4, part 1).
+- an optional, bounded AI repair of builds an upgrade breaks (milestone 4, part 1);
+- cross-service integration tests in containers, set up in the dashboard (milestone 4, part 2).
 
 Next:
 
-- cross-service integration tests (milestone 4, part 2);
+- integration tests through your own CI workflow, then Kafka and gRPC handshakes;
 - npm and Python (milestone 5).
 
 See the [Roadmap](#roadmap) and `CLAUDE.md` for the full product brief.
@@ -64,7 +65,7 @@ The rest of this README is for developing PatchProof and running its local demos
 |---|---|
 | `backend/` | Java 21 / Spring Boot 4 modular monolith, PostgreSQL + Flyway, durable DB-backed jobs |
 | `frontend/` | React + Vite + TypeScript operator dashboard |
-| `demo/sample-repos/` | Maven samples: `orders-service` (multi-module; the SnakeYAML 2.0 upgrade breaks compilation), `billing-service` (clean upgrade), `legacy-service` (no fix exists) |
+| `demo/sample-repos/` | Maven samples: `orders-service` (multi-module; the SnakeYAML 2.0 upgrade breaks compilation), `billing-service` (clean upgrade), `legacy-service` (no fix exists), `shop-orders` and `shop-pricing` (two services that talk to each other) |
 | `demo/osv-fixtures/{day1,day2}/` | Real OSV records, recorded from api.osv.dev, replayed by the demo |
 | `demo/ci/` | CI upload script and a GitHub Actions workflow example |
 | `demo/run-milestone1.sh`, `demo/run-milestone2.sh` | Scripted demos |
@@ -202,8 +203,27 @@ The PR, the run page and the reports show:
 - the original build errors;
 - the artifact digests of the repaired build.
 
-In the dashboard, **AI repair** is a switch on each repository in **Repositories**. To use Claude instead of
-the recording, see [AI repair](#ai-repair-claude) below.
+In the dashboard, **AI repair** is a switch on each repository in **Repositories**. To use a real model
+(Claude, OpenAI, or any OpenAI-compatible server, local ones included) instead of the recording, see
+[AI repair](#ai-repair) below.
+
+## Run the integration test demo (two services together)
+
+With the demo backend running and Docker available:
+
+```bash
+./demo/run-integration-tests.sh
+```
+
+`shop-orders` asks `shop-pricing` for prices. Both use commons-text 1.9 (CVE-2022-42889), and upgrading it passes
+the unit tests of both. The script creates a test setup with one handshake (`POST /orders`, which makes orders call
+pricing), tests the current versions, then upgrades both:
+
+- `shop-pricing` opens a **ready** PR: the upgraded jar still answers the current orders service.
+- `shop-orders` opens a **draft** PR: commons-text 1.10 turned off the URL lookup it reads prices with. The
+  handshake gets a 502 instead of a 201, the commit status fails, and the failure report and email say why.
+
+See [Integration tests](#integration-tests) to set up your own.
 
 ## Run the GitHub App demo (fully local)
 
@@ -297,6 +317,10 @@ on and the recorded model, and runs the real Maven build. It asserts:
 - a refusal.
 
 `RepairPolicyTest` covers which paths may be read and edited.
+
+`IntegrationAcceptanceTest` runs the two shop services in real containers (skipped without Docker). It asserts the
+ready and draft outcomes above, that the tested jars have the digests of the verified builds, the commit statuses,
+the failure report and email, warning-only setups, and that no containers or networks are left behind.
 
 `RemediationAcceptanceTest` is the milestone 2 acceptance test. It uses real bare git repos, the mock GitHub over
 HTTP, the local Maven runner and a mocked mail sender, so it needs `mvn` on PATH and Maven Central access, and is
@@ -505,7 +529,7 @@ Repository code runs in a throwaway container. It sees only the working copy and
 credentials or host environment, and is limited in CPU, memory and processes. Clone and push happen outside the
 container.
 
-### AI repair (Claude)
+### AI repair
 
 When an upgrade breaks compilation or tests, PatchProof can ask a model for a small compatibility fix:
 
@@ -517,19 +541,40 @@ When an upgrade breaks compilation or tests, PatchProof can ask a model for a sm
 ```yaml
 patchproof:
   repair:
-    provider: anthropic          # none (default), anthropic, or recorded (demo/tests)
-    model: claude-opus-5-5
-    effort: high                 # low, medium, high, xhigh, max
+    provider: anthropic          # none (default), anthropic, openai, or recorded (demo/tests)
+    model: claude-opus-5-5       # the default for anthropic; required for openai
+    effort: high                 # anthropic only: low, medium, high, xhigh, max
     api-key: ${ANTHROPIC_API_KEY:}   # empty: the SDK reads ANTHROPIC_API_KEY or an `ant auth login` profile
+    base-url:                    # openai only; default https://api.openai.com/v1
     max-attempts: 3
     time-limit: 15m              # for the whole repair, rebuilds included
     max-turns: 12                # model turns per attempt
     max-changed-lines: 60
 ```
 
-Sign in with `ant auth login`, or set `ANTHROPIC_API_KEY`, on the machine that runs PatchProof. With Docker
-Compose, put `ANTHROPIC_API_KEY` and `PATCHPROOF_REPAIR_PROVIDER=anthropic` in `deploy/.env`. Each repair attempt
-calls the Claude API, billed to that account.
+Providers:
+
+- **`anthropic`: Claude**, through the official Java SDK. Sign in with `ant auth login`, or set
+  `ANTHROPIC_API_KEY`, on the machine that runs PatchProof.
+- **`openai`: any server that speaks the OpenAI Chat Completions API with tool calling.** That covers OpenAI,
+  gateways such as OpenRouter, Groq or Together, Gemini's OpenAI-compatible endpoint, and local servers such as
+  Ollama, LM Studio or vLLM. Set the model and, for anything but OpenAI, the base URL:
+
+  | Server | `PATCHPROOF_REPAIR_BASE_URL` | Key |
+  |---|---|---|
+  | OpenAI | (leave unset) | `PATCHPROOF_REPAIR_API_KEY`, or `OPENAI_API_KEY` |
+  | OpenRouter | `https://openrouter.ai/api/v1` | `PATCHPROOF_REPAIR_API_KEY` |
+  | Gemini | `https://generativelanguage.googleapis.com/v1beta/openai` | `PATCHPROOF_REPAIR_API_KEY` |
+  | Ollama (local) | `http://localhost:11434/v1` | none |
+
+  `OPENAI_API_KEY` is only ever sent to `api.openai.com`, never to another base URL. The model must support tool
+  (function) calling; small local models often call tools badly. Their bad edits fail the rebuild and are
+  discarded, so this is safe, but they fix less.
+
+With Docker Compose, put the settings in `deploy/.env` (for example `PATCHPROOF_REPAIR_PROVIDER=openai`,
+`PATCHPROOF_REPAIR_MODEL=...`, `PATCHPROOF_REPAIR_API_KEY=...`). A server on the host machine is
+`http://host.docker.internal:11434/v1` from inside the container. Each repair attempt is a paid API call unless
+the model runs locally.
 
 Guardrails:
 
@@ -550,6 +595,44 @@ Guardrails:
     report lists the attempts.
 - **Refusals.** Requests use the API's server-side refusal fallback (beta), so a declined request is answered by
   a fallback model.
+
+### Integration tests
+
+Set these up on the **Integration tests** page. No configuration file is needed, only Docker on the machine that
+runs PatchProof. A test setup has:
+
+- **Services**: your repositories, each with a name, port, optional health check path and environment variables.
+  They reach each other by name, such as `http://pricing:8080`. Each must build a jar that `java -jar` can start.
+- **Supporting containers** (optional): ready-made images, such as `postgres:17-alpine`.
+- **Handshakes**: an HTTP request to one service, the status you expect, and fields you expect in the answer.
+- **Your own test command** (optional): a Maven command in one of the repositories. It runs after the handshakes
+  pass, with each service's address in a variable such as `ORDERS_URL`.
+- **When a test fails**: block the pull request (draft, failed commit status) or only warn.
+
+**Test now** runs the current versions together, which is the way to check a new setup. After that, every upgrade
+of a repository in the setup is tested once its own build has passed. The upgraded service runs the exact jar of
+that build; the others run the current commit of their default branch, built once and reused.
+
+| Result | Meaning |
+|---|---|
+| Passed | Every handshake, and the test command if there is one, passed |
+| Failed | An answer was wrong, the test command failed, or the upgraded service did not start. The same test then runs without the upgrade, to tell whether the upgrade is the cause |
+| Could not run | Docker is missing, or another service does not build or start |
+| Not run | The upgrade did not pass its own build first |
+
+- **Isolation.** Each test has its own private network without internet access (a checkbox allows it). No ports
+  are published, and everything is removed afterwards. The optional test command does get internet access, so
+  that Maven can download its dependencies.
+- **Secrets.** Environment variables and headers are stored as plain text and every operator can read them. Use
+  throwaway values.
+- **What leaves PatchProof.** PRs, reports and emails name the handshakes, their results and the tested digests.
+  Response bodies and container output stay in the dashboard.
+- **Not supported yet.** Running the tests in your own CI, Kafka and gRPC handshakes (use the test command), and
+  testing several upgraded services together: each upgrade is tested against the current version of the others.
+
+Limits are under `patchproof.integration`: `cpus` (1) and `memory` (512m) per service, `request-timeout` (30s),
+`suite-timeout` (15m), `pull-timeout` (10m), and `image`, the Java image that runs the services (default: the
+build image).
 
 ### Email
 
@@ -586,6 +669,7 @@ the script invokes explicitly). Uploads for other refs are stored but do not rep
 | GET | `/api/scans/{id}/attempts`, `/api/scans/{id}/reports/{summary\|failures}`, `/api/attempts/{id}/log` | operator |
 | POST | `/api/attempts/{id}/retry` (failed or skipped attempts) | operator |
 | GET/PUT | `/api/repair` (provider and limits), `PUT /api/repositories/{id}/ai-repair` (`{"enabled": true}`) | operator |
+| GET/POST | `/api/integration/setups`, `PUT/DELETE /api/integration/setups/{id}`, `PUT …/{id}/enabled`, `POST …/{id}/run` (test now), `GET …/{id}/runs`, `GET /api/integration/runs/{id}/log`, `GET /api/integration/status` | operator |
 | GET/POST | `/api/triggers`, `GET/PUT/DELETE /api/triggers/{id}`, `POST /api/triggers/{id}/run`; `GET /api/scans?triggerId=` | operator |
 | GET/POST | `/api/github/status`, `POST /api/github/sync`, `POST /api/repositories/{id}/inventory` | operator |
 | POST | `/api/github/webhook` | HMAC signature (`X-Hub-Signature-256`) |
@@ -624,13 +708,20 @@ the script invokes explicitly). Uploads for other refs are stored but do not rep
 - [ ] **M4 AI repair loop & cross-service integration tests**:
   - [x] bounded AI repair:
     - opt-in per repository;
-    - Claude through the Java SDK, or recorded answers;
+    - Claude through the Java SDK, any OpenAI-compatible server (OpenAI, gateways, local models), or recorded
+      answers;
     - two tools, a file policy, and limits on attempts, turns, time and changed lines;
     - PatchProof reruns the build;
     - the repair is a separate commit, or is discarded on failure;
     - review required for test, security and configuration changes;
     - shown in PRs, reports and the dashboard.
-  - [ ] cross-service integration tests on two Spring Boot services, against exact artifact digests.
+  - [x] cross-service integration tests in containers:
+    - test setups with services, supporting containers, HTTP handshakes and an optional test command;
+    - the exact upgraded jar (by SHA-256) next to pinned current versions;
+    - a failed test is repeated without the upgrade;
+    - required or warning-only, shown in PRs, commit statuses, reports, email and the dashboard.
+  - [ ] integration tests through the team's own CI workflow;
+  - [ ] Kafka and gRPC handshakes, and several upgraded services tested together.
 - [ ] **M5 npm and Python adapters**, mixed-repo runs, resume after restart.
 
 Still open: parent/BOM bumps (instead of managed pins) and

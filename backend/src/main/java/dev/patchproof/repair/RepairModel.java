@@ -9,7 +9,7 @@ import java.util.Map;
  */
 public interface RepairModel {
 
-    /** For reports, e.g. "Claude (claude-opus-5-5)". */
+    /** For reports, e.g. "Claude (claude-opus-5-5)" or "gpt-5.2 (OpenAI-compatible, api.openai.com)". */
     String describe();
 
     /** Starts one repair attempt: a fresh conversation with the system prompt, the task and the tools. */

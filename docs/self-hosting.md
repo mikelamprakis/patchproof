@@ -77,16 +77,31 @@ outbox, and the dashboard shows each email and its delivery status.
 
 ## AI repair (optional)
 
-To let Claude repair builds that an upgrade breaks, set these in `.env` and restart:
+To let a model repair builds that an upgrade breaks, set a provider in `.env` and restart. For Claude:
 
 ```
 PATCHPROOF_REPAIR_PROVIDER=anthropic
 ANTHROPIC_API_KEY=...
 ```
 
+For OpenAI, or any OpenAI-compatible server (OpenRouter, Gemini, a local Ollama…):
+
+```
+PATCHPROOF_REPAIR_PROVIDER=openai
+PATCHPROOF_REPAIR_MODEL=...                        # required
+PATCHPROOF_REPAIR_API_KEY=...                      # not needed for a local server
+#PATCHPROOF_REPAIR_BASE_URL=http://host.docker.internal:11434/v1   # unset means OpenAI
+```
+
 Then turn on **AI repair** for each repository that should use it, on the Repositories page. The model only
 proposes edits to source files; PatchProof applies them within fixed limits and reruns the build in the sandbox.
-See "AI repair (Claude)" in the README for the guardrails.
+See "AI repair" in the README for the guardrails.
+
+## Integration tests (optional)
+
+Nothing to configure: create a test setup on the **Integration tests** page. The services run as sibling containers,
+like the builds, each limited to 1 CPU and 512 MB by default. A setup with several services and a database needs that
+much free memory. See "Integration tests" in the README.
 
 ## Update
 

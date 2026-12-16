@@ -1,18 +1,12 @@
 package dev.patchproof.web;
 
-import dev.patchproof.config.PatchProofProperties;
 import dev.patchproof.report.Markdown;
 import dev.patchproof.scan.RunCoordinator;
 import java.io.IOException;
-import java.io.RandomAccessFile;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -26,19 +20,17 @@ import tools.jackson.databind.ObjectMapper;
 @RestController
 public class RemediationController {
 
-    private static final long MAX_LOG_BYTES = 512 * 1024;
-
     private final JdbcClient jdbc;
     private final ObjectMapper json;
     private final RunCoordinator coordinator;
-    private final Path workDir;
+    private final LogFiles logs;
 
     public RemediationController(JdbcClient jdbc, ObjectMapper json, RunCoordinator coordinator,
-                                 PatchProofProperties props) {
+                                 LogFiles logs) {
         this.jdbc = jdbc;
         this.json = json;
         this.coordinator = coordinator;
-        this.workDir = Path.of(props.workDir()).toAbsolutePath().normalize();
+        this.logs = logs;
     }
 
     @GetMapping("/api/scans/{runId}/attempts")
@@ -48,6 +40,8 @@ public class RemediationController {
                                a.branch, a.patch_commit, NULLIF(a.plan::text, '{}') AS plan_json,
                                NULLIF(a.verification::text, '{}') AS verification_json,
                                NULLIF(a.build::text, '{}') AS build_json, a.repair::text AS repair_json, a.error,
+                               (SELECT json_agg(i.result ORDER BY i.id) FROM integration_run i
+                                WHERE i.attempt_id = a.id AND i.result IS NOT NULL)::text AS integration_json,
                                a.attempts, a.created_at, a.started_at, a.completed_at,
                                (a.log_path IS NOT NULL AND (a.patch_commit IS NOT NULL OR a.outcome = 'FAILED')) AS has_log,
                                pr.number AS pr_number, pr.url AS pr_url, pr.draft AS pr_draft, pr.head_sha AS pr_head_sha
@@ -63,19 +57,7 @@ public class RemediationController {
     public ResponseEntity<String> log(@PathVariable long id) throws IOException {
         String stored = jdbc.sql("SELECT log_path FROM remediation_attempt WHERE id = :id").param("id", id)
                 .query(String.class).optional().orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
-        Path p = Path.of(stored).toAbsolutePath().normalize();
-        if (!p.startsWith(workDir) || !Files.isRegularFile(p)) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
-        long size = Files.size(p);
-        try (RandomAccessFile f = new RandomAccessFile(p.toFile(), "r")) {
-            long start = Math.max(0, size - MAX_LOG_BYTES);
-            f.seek(start);
-            byte[] bytes = new byte[(int) (size - start)];
-            f.readFully(bytes);
-            String text = new String(bytes, StandardCharsets.UTF_8);
-            if (start > 0) text = "[… earlier output truncated …]\n" + text.substring(Math.max(0, text.indexOf('\n') + 1));
-            return ResponseEntity.ok().contentType(new MediaType("text", "plain", StandardCharsets.UTF_8))
-                    .header("X-Content-Type-Options", "nosniff").body(text);
-        }
+        return logs.tail(stored);
     }
 
     @PostMapping("/api/attempts/{id}/retry")

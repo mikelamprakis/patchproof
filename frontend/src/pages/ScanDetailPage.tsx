@@ -6,9 +6,10 @@ import {
 } from "@phosphor-icons/react";
 import { api, type Attempt, type EmailDelivery, type Outcome, type Repair, type ScanRun } from "../api";
 import { ErrorAlert, SkeletonRows, StatusBadge, duration, formatTime, shortSha, useLoad } from "../components/ui";
+import { IntegrationResultView } from "../components/IntegrationResult";
 import { RunCard, isActive } from "./ScansPage";
 
-const ATTEMPT_STAGES = ["PENDING", "PLANNING", "PATCHING", "RESOLVING", "BUILDING", "REPAIRING", "PUBLISHING", "DONE"];
+const ATTEMPT_STAGES = ["PENDING", "PLANNING", "PATCHING", "RESOLVING", "BUILDING", "REPAIRING", "TESTING", "PUBLISHING", "DONE"];
 const ATTEMPT_STAGE_LABEL: Record<string, string> = {
   PENDING: "Waiting for a worker",
   PLANNING: "Choosing fixed versions",
@@ -16,6 +17,7 @@ const ATTEMPT_STAGE_LABEL: Record<string, string> = {
   RESOLVING: "Resolving and re-checking OSV",
   BUILDING: "Building and testing",
   REPAIRING: "Repairing the build and rebuilding",
+  TESTING: "Testing it with its other services",
   PUBLISHING: "Pushing and opening the PR",
 };
 
@@ -216,6 +218,15 @@ function AttemptCard({ attempt: a, onRetried }: { attempt: Attempt; onRetried: (
                   : a.repair.note}
               />
             )}
+            {a.integration?.map((t) => (
+              <Check
+                key={t.runId}
+                ok={t.status === "NOT_RUN" ? null : t.status === "PASSED"}
+                label={t.status === "PASSED" ? "Integration test passed" : t.status === "NOT_RUN" ? "Integration test not run"
+                  : t.status === "FAILED" ? "Integration test failed" : "Integration test could not run"}
+                detail={`${t.setupName}${t.required ? "" : " · warning only"}`}
+              />
+            ))}
           </ul>
         ) : null}
 
@@ -291,6 +302,8 @@ function AttemptCard({ attempt: a, onRetried }: { attempt: Attempt; onRetried: (
         )}
 
         {a.repair && <RepairPanel repair={a.repair} />}
+
+        {a.integration?.filter((t) => t.status !== "NOT_RUN").map((t) => <IntegrationResultView key={t.runId} result={t} />)}
 
         {(a.baseCommit || a.patchCommit) && (
           <dl className="dl compact">

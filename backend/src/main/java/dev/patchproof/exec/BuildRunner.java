@@ -53,16 +53,22 @@ public class BuildRunner {
      * mounts the matching sub-folder of the shared work volume instead (Docker 26+).
      */
     List<String> workspaceMount(Path workingCopy) {
-        Path dir = workingCopy.toAbsolutePath().normalize();
+        return mount(workingCopy, "/workspace", false);
+    }
+
+    /** Docker arguments that mount one folder of the work directory at {@code target}. */
+    public List<String> mount(Path folder, String target, boolean readOnly) {
+        Path dir = folder.toAbsolutePath().normalize();
         String volume = props.workVolume();
         if (volume == null || volume.isBlank()) {
-            return List.of("-v", dir + ":/workspace");
+            return List.of("-v", dir + ":" + target + (readOnly ? ":ro" : ""));
         }
         if (!dir.startsWith(workDir) || dir.equals(workDir)) {
             throw new IllegalArgumentException("working copy " + dir + " is outside the work directory " + workDir);
         }
         String subpath = workDir.relativize(dir).toString().replace('\\', '/');
-        return List.of("--mount", "type=volume,src=" + volume + ",dst=/workspace,volume-subpath=" + subpath);
+        return List.of("--mount", "type=volume,src=" + volume + ",dst=" + target + ",volume-subpath=" + subpath
+                + (readOnly ? ",readonly" : ""));
     }
 
     /** Splits an operator-configured build command into arguments; no shell is involved. */

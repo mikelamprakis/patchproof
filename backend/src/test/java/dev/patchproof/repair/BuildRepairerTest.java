@@ -154,11 +154,34 @@ class BuildRepairerTest {
         assertThat(result.repair().attempts()).hasSize(1);
     }
 
+    @Test
+    void repairsThroughAnOpenAiCompatibleServer() throws Exception {
+        try (var stub = new ChatCompletionsStub()) {
+            stub.calls("", new String[] {"read_file", ChatCompletionsStub.args("path", "src/main/java/demo/Feed.java")})
+                    .calls("Old was renamed to New.",
+                            new String[] {"replace_in_file", ChatCompletionsStub.args("path", "src/main/java/demo/Feed.java",
+                                    "old_text", "import lib.Old;", "new_text", "import lib.New;")},
+                            new String[] {"replace_in_file", ChatCompletionsStub.args("path", "src/main/java/demo/Feed.java",
+                                    "old_text", "new Old()", "new_text", "new New()")})
+                    .done("Renamed Old to New.");
+            var model = new OpenAiCompatibleRepairModel(stub.baseUrl(), null, "local-model", ChatCompletionsStub.JSON);
+
+            var result = repairer(model, 3, 60).repair(context(rebuilds(passed())));
+
+            assertThat(result.repair().status()).isEqualTo("REPAIRED");
+            assertThat(result.repair().provider()).startsWith("local-model (OpenAI-compatible");
+            assertThat(result.commit()).isEqualTo(git.head());
+            assertThat(read("src/main/java/demo/Feed.java")).contains("import lib.New;", "new New()");
+            assertThat(stub.requests).hasSize(3);
+            assertThat(stub.requests.get(1).body().get("messages").toString()).contains("public class Feed");
+        }
+    }
+
     // --- helpers -----------------------------------------------------------------------------------------------
 
     private BuildRepairer repairer(RepairModel model, int attempts, int lines) {
         return new BuildRepairer(new PatchProofProperties.Repair("recorded", "m", "high", null, attempts,
-                Duration.ofMinutes(5), 6, lines, 100_000, null), model);
+                Duration.ofMinutes(5), 6, lines, 100_000, null, null), model);
     }
 
     private BuildRepairer.Context context(Supplier<Build> builds) {

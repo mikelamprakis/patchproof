@@ -106,9 +106,11 @@ public class BuildRepairer {
     public BuildRepairer(PatchProofProperties props, ObjectMapper json) {
         this(props.repair(), switch (props.repair().provider()) {
             case "anthropic" -> new AnthropicRepairModel(props.repair().apiKey(), props.repair().model(), props.repair().effort());
+            case "openai" -> new OpenAiCompatibleRepairModel(props.repair().baseUrl(), props.repair().apiKey(),
+                    props.repair().model(), json);
             case "recorded" -> new RecordedRepairModel(Path.of(props.repair().recordedFile()).toAbsolutePath().normalize(), json);
             case "none", "" -> null;
-            default -> throw new IllegalStateException("patchproof.repair.provider must be none, anthropic or recorded");
+            default -> throw new IllegalStateException("patchproof.repair.provider must be none, anthropic, openai or recorded");
         });
     }
 

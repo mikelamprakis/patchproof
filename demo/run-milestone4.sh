@@ -7,7 +7,9 @@
 #                        upgrade and opens a ready-for-review PR that shows the diff and every attempt.
 #
 # The demo replays recorded model answers (demo/repair-fixtures/recorded.json), so it needs no API key. To use
-# Claude instead, start the backend with PATCHPROOF_REPAIR_PROVIDER=anthropic and ANTHROPIC_API_KEY set.
+# a real model instead, start the backend with PATCHPROOF_REPAIR_PROVIDER=anthropic and ANTHROPIC_API_KEY set,
+# or PATCHPROOF_REPAIR_PROVIDER=openai with PATCHPROOF_REPAIR_MODEL (and _BASE_URL, _API_KEY) for an
+# OpenAI-compatible server such as OpenAI or a local Ollama.
 #
 # Prerequisites (see README.md):
 #   docker compose up -d db mailpit

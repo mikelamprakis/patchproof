@@ -71,6 +71,64 @@ public class CommandRunner {
         }
     }
 
+    /** Output of a short command, for callers that need to read it. exitCode is -1 on timeout. */
+    public record Output(int exitCode, String out, String err) {
+        public boolean ok() {
+            return exitCode == 0;
+        }
+    }
+
+    /**
+     * Runs a short command without logging it. {@code stdin} (may be null) is the way to pass values that must not
+     * show up in the process list. At most {@code maxBytes} of each stream is returned.
+     */
+    public Output capture(List<String> command, String stdin, Duration timeout, int maxBytes) {
+        Path in = null;
+        Path out = null;
+        Path err = null;
+        try {
+            out = Files.createTempFile("pp-cmd", ".out");
+            err = Files.createTempFile("pp-cmd", ".err");
+            ProcessBuilder pb = new ProcessBuilder(command).redirectOutput(out.toFile()).redirectError(err.toFile());
+            if (stdin != null) {
+                in = Files.createTempFile("pp-cmd", ".in");
+                Files.writeString(in, stdin);
+                pb.redirectInput(in.toFile());
+            } else {
+                pb.redirectInput(ProcessBuilder.Redirect.from(Path.of("/dev/null").toFile()));
+            }
+            Map<String, String> env = pb.environment();
+            env.keySet().retainAll(PASSTHROUGH_ENV);
+            Process process = pb.start();
+            boolean finished = process.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS);
+            if (!finished) {
+                process.destroyForcibly();
+                process.waitFor(10, TimeUnit.SECONDS);
+            }
+            return new Output(finished ? process.exitValue() : -1, head(out, maxBytes),
+                    finished ? head(err, maxBytes) : "timed out after " + timeout.toSeconds() + " s");
+        } catch (IOException e) {
+            throw new IllegalStateException("could not run " + command.getFirst() + ": " + e.getMessage(), e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("interrupted while running " + command.getFirst(), e);
+        } finally {
+            for (Path p : new Path[] {in, out, err}) {
+                try {
+                    if (p != null) Files.deleteIfExists(p);
+                } catch (IOException ignored) {
+                    // a leftover temp file is harmless
+                }
+            }
+        }
+    }
+
+    private static String head(Path file, int maxBytes) throws IOException {
+        try (var in = Files.newInputStream(file)) {
+            return new String(in.readNBytes(maxBytes), java.nio.charset.StandardCharsets.UTF_8);
+        }
+    }
+
     /** Never write authorization headers to logs. */
     private static List<String> redact(List<String> command) {
         return command.stream().map(a -> a.toLowerCase().contains("authorization") ? "http.extraHeader=<redacted>" : a)

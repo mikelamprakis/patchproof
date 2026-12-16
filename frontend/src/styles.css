@@ -401,7 +401,7 @@ tr.removed td { color: var(--text-subtle); }
 .form-grid .mono { font-family: var(--font-mono); }
 .segmented button { display: inline-flex; align-items: center; gap: 6px; }
 .repo-picks { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 0 var(--space-4); margin: 4px 0 0 26px; padding: var(--space-2) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-sm); max-height: 240px; overflow-y: auto; }
-.trigger-dl { grid-template-columns: max-content minmax(0, 1fr); }
+.trigger-dl { grid-template-columns: max-content minmax(0, 1fr); column-gap: var(--space-4); }
 .btn-danger { background: var(--fail-fg); border-color: var(--fail-fg); color: #fff; }
 .btn-danger:hover { background: #7f1d1d; border-color: #7f1d1d; color: #fff; }
 .alert.warn-soft { background: var(--warn-bg); color: var(--warn-fg); }
@@ -411,3 +411,47 @@ tr.removed td { color: var(--text-subtle); }
   .repo-picks { margin-left: 0; }
 }
 .field > .segmented { align-self: flex-start; }
+
+/* --- Integration tests ------------------------------------------------------------------------------------ */
+textarea {
+  font: inherit; padding: var(--space-2) var(--space-3); border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+  background: var(--surface); color: var(--text); min-width: 0; width: 100%; min-height: 40px; resize: vertical;
+}
+textarea.mono, input.mono { font-family: var(--font-mono); font-size: 13.5px; }
+.setup-form { gap: var(--space-5); }
+.setup-form input:not([type="checkbox"]):not([type="radio"]), .setup-form select { width: 100%; }
+.segmented button:disabled { color: var(--text-subtle); background: var(--surface-muted); cursor: not-allowed; }
+.form-section { border: 0; margin: 0; padding: 0; min-width: 0; display: flex; flex-direction: column; gap: var(--space-3); }
+.form-section legend { padding: 0; font-size: 15px; font-weight: 600; margin-bottom: 4px; }
+.form-section > .field-help { max-width: 80ch; }
+.form-item { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: var(--space-3) var(--space-4) var(--space-4); background: var(--surface); }
+.form-item-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-height: 32px; margin-bottom: var(--space-2); }
+.item-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-3) var(--space-4); align-items: start; }
+.item-grid .wide { grid-column: span 2; }
+.item-grid .full { grid-column: 1 / -1; }
+.expectations { display: flex; flex-direction: column; gap: var(--space-2); margin-top: var(--space-4); }
+.expectation { display: grid; grid-template-columns: minmax(0, 2fr) 120px minmax(0, 2fr) 40px; gap: var(--space-2); align-items: center; }
+.expectation button { grid-column: 4; padding: 0; }
+.itest { border: 1px solid var(--border); border-left: 3px solid var(--border-strong); border-radius: var(--radius-sm); padding: var(--space-3) var(--space-4); font-size: 14px; display: flex; flex-direction: column; gap: var(--space-2); }
+.itest.passed { border-left-color: var(--ok-fg); }
+.itest.failed { border-left-color: var(--fail-fg); }
+.itest.blocked { border-left-color: var(--warn-fg); }
+.itest h4 { margin: 0; font-size: 14px; gap: 6px; }
+.handshakes { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.handshakes > li { display: flex; gap: var(--space-2); align-items: flex-start; padding: var(--space-2) 0; border-top: 1px solid var(--border); }
+.handshakes:first-child > li:first-child { border-top: 0; padding-top: 0; }
+.handshakes > li > svg { flex: none; margin-top: 2px; }
+.handshakes code + code { margin-left: 4px; }
+.tested { display: flex; flex-direction: column; gap: var(--space-2); }
+.tested-row { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 4px var(--space-4); }
+.last-run { display: flex; flex-direction: column; gap: var(--space-2); border-top: 1px solid var(--border); padding-top: var(--space-3); }
+.run-history { list-style: none; margin: var(--space-2) 0 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); }
+@media (max-width: 760px) {
+  .item-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .tested-row { grid-template-columns: minmax(0, 1fr); }
+  .expectation { grid-template-columns: minmax(0, 1fr) 110px 40px; }
+  .expectation input:nth-of-type(2) { grid-column: 1 / 3; }
+  .expectation button { grid-column: 3; grid-row: 1; }
+  .setup-form .segmented { align-self: stretch; }
+  .setup-form .segmented button { flex: 1; }
+}

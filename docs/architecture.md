@@ -9,7 +9,8 @@
 | `advisory` | OSV client (querybatch + pagination + retries, vulns/{id}), advisory store, Maven range evaluation |
 | `scan` | Scan runs (one model for manual/scheduled/continuous), pipeline job, finding reconciler |
 | `trigger` | Scheduled and continuous triggers (`run_trigger`): settings and validation, `TriggerScheduler` (fires due triggers), repository-change signal |
-| `repair` | Bounded AI repair of a broken build: `BuildRepairer` (the loop), `RepairPolicy` (readable and editable paths), `RepairModel` with Claude (`AnthropicRepairModel`, Java SDK) and recorded answers (`RecordedRepairModel`) |
+| `repair` | Bounded AI repair of a broken build: `BuildRepairer` (the loop), `RepairPolicy` (readable and editable paths), `RepairModel` with Claude (`AnthropicRepairModel`, Java SDK), any OpenAI-compatible server (`OpenAiCompatibleRepairModel`) and recorded answers (`RecordedRepairModel`) |
+| `integration` | Cross-service tests: setups and runs (`IntegrationService`), one test (`IntegrationTester`), its containers (`ContainerEnvironment`), builds of current versions (`CurrentVersions`), answer checks (`Expectations`), `INTEGRATION_TEST` job for "Test now" |
 | `jobs` | Durable PostgreSQL job queue with leases (`FOR UPDATE SKIP LOCKED`), retries, backoff |
 | `remediation` | Planner (fixed-version choice, registry check, blockers), POM editor, candidate verifier, Maven log analysis, `REMEDIATE` job, PR rendering |
 | `github` | GitHub App: JWT and installation tokens (`GitHubAppAuth`), app REST calls, `GITHUB_SYNC` job (installation and repository reconciliation), webhook endpoint with HMAC verification and delivery dedupe, Sign in with GitHub policy, status API, one-click app setup (`GitHubAppSetup`, manifest flow) and the effective app credentials (`GitHubAppCredentials`: configuration or stored by the setup) |
@@ -216,7 +217,35 @@ failed → git checkout -- . (edits discarded) → FAILED, the PR holds the upgr
 - **Claude.** `AnthropicRepairModel` is a manual tool-use loop on the official Java SDK. Assistant messages are
   appended exactly as returned (thinking blocks included), and tool results go back in one user message. The
   model is `claude-opus-5-5` at the configured effort, and the server-side refusal fallback is enabled.
-  `RecordedRepairModel` replays `demo/repair-fixtures/recorded.json` for the demo and tests.
+- **OpenAI-compatible.** `OpenAiCompatibleRepairModel` posts to `{base-url}/chat/completions` with the JDK HTTP
+  client, so it needs no vendor SDK. The tools go out as functions; tool calls come back with their arguments as a
+  JSON string (or an object, from some local servers). Results go back as `tool` messages. Only the standard
+  message fields are sent back. A `refusal` or `content_filter` maps to a refusal. Errors are reported without
+  the provider's text for 401/403, and with key-like strings redacted otherwise. `OPENAI_API_KEY` is used only
+  when the base URL is `api.openai.com`.
+- **Recorded.** `RecordedRepairModel` replays `demo/repair-fixtures/recorded.json` for the demo and tests.
+
+## Integration tests (milestone 4)
+
+`REMEDIATE` enters `TESTING` before it publishes when an enabled `integration_setup` includes the repository. Each
+setup gives one `integration_run`, whose `result` (JSONB) feeds the PR, commit status, reports, email and dashboard.
+
+```
+jars:     candidate = the jar of the verified build; others = current snapshot commit, built with -DskipTests, cached
+start:    private network → supporting containers → services → wait for each health check
+check:    each handshake (curl in a probe container) → test command, if all passed
+finish:   container logs to the run log → remove containers and network
+FAILED →  the same test without the upgrade → "the upgrade causes this" or "not new"
+```
+
+- **Exact artifacts.** Every jar is copied, hashed and compared with the digest its build recorded before it runs.
+- **Statuses.** `FAILED` is about the upgrade or the conversation; `BLOCKED` means the test could not be carried
+  out. Both keep a required setup's PR in draft. An error in the tester never fails the remediation.
+- **Network.** `docker network create --internal` unless internet is allowed, and no published ports, so it works
+  the same when PatchProof runs in a container itself. Handshake values reach curl as quoted config on stdin, never
+  through a shell. The test command's container also joins the default network for Maven downloads.
+- **Clean-up.** Containers and networks carry a label derived from the work directory. Leftovers of a crash are
+  removed at the next start, without touching another instance's.
 
 ## Security notes
 

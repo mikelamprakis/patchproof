@@ -1,5 +1,6 @@
 package dev.patchproof.report;
 
+import dev.patchproof.integration.IntegrationModel;
 import dev.patchproof.remediation.RemediationModel.Build;
 import dev.patchproof.remediation.RemediationModel.Plan;
 import dev.patchproof.remediation.RemediationModel.Repair;
@@ -21,7 +22,8 @@ public class RunData {
 
     public record RepoResult(long repoId, String repository, String commit, String scanStatus, String scanNote,
                              Long attemptId, String attemptStatus, String outcome, String error, Plan plan,
-                             Verification verification, Build build, Repair repair, Integer prNumber, String prUrl, Boolean prDraft,
+                             Verification verification, Build build, Repair repair,
+                             List<IntegrationModel.Result> tests, Integer prNumber, String prUrl, Boolean prDraft,
                              List<FindingRow> findings, List<NewWork> newWork) {}
 
     /** What this run found that is new: OPENED, REOPENED (vulnerable again) or FIX_ANNOUNCED. */
@@ -56,6 +58,8 @@ public class RunData {
                         SELECT sr.repository_id, r.full_name, d.commit_sha, sr.status, sr.note,
                                a.id AS attempt_id, a.status AS attempt_status, a.outcome, a.error,
                                a.plan::text AS plan, a.verification::text AS verification, a.build::text AS build, a.repair::text AS repair,
+                               (SELECT json_agg(i.result ORDER BY i.id) FROM integration_run i
+                                WHERE i.attempt_id = a.id AND i.result IS NOT NULL)::text AS tests,
                                pr.number, pr.url, pr.draft
                         FROM scan_repo sr
                         JOIN repository r ON r.id = sr.repository_id
@@ -69,13 +73,13 @@ public class RunData {
                         rs.getString("outcome"), rs.getString("error"),
                         parse(rs.getString("plan"), Plan.class), parse(rs.getString("verification"), Verification.class),
                         parse(rs.getString("build"), Build.class),
-                        parse(rs.getString("repair"), Repair.class), (Integer) rs.getObject("number"), rs.getString("url"),
+                        parse(rs.getString("repair"), Repair.class), tests(rs.getString("tests")), (Integer) rs.getObject("number"), rs.getString("url"),
                         (Boolean) rs.getObject("draft"), List.of(), List.of()))
                 .list();
         List<RepoResult> withFindings = new ArrayList<>();
         for (RepoResult r : repos) {
             withFindings.add(new RepoResult(r.repoId(), r.repository(), r.commit(), r.scanStatus(), r.scanNote(),
-                    r.attemptId(), r.attemptStatus(), r.outcome(), r.error(), r.plan(), r.verification(), r.build(), r.repair(),
+                    r.attemptId(), r.attemptStatus(), r.outcome(), r.error(), r.plan(), r.verification(), r.build(), r.repair(), r.tests(),
                     r.prNumber(), r.prUrl(), r.prDraft(), findings(r.repoId()), newWork(runId, r.repoId())));
         }
         return new Run(runId, (String) head[0], (String) head[1], (Instant) head[2], (Instant) head[3],
@@ -119,6 +123,10 @@ public class RunData {
         List<String> out = new ArrayList<>();
         if (jsonArray != null) json.readTree(jsonArray).forEach(x -> out.add(x.asString()));
         return out;
+    }
+
+    private List<IntegrationModel.Result> tests(String value) {
+        return value == null ? List.of() : List.of(json.readValue(value, IntegrationModel.Result[].class));
     }
 
     private <T> T parse(String value, Class<T> type) {

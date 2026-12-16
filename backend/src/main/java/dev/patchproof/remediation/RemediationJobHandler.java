@@ -2,11 +2,13 @@ package dev.patchproof.remediation;
 
 import dev.patchproof.config.PatchProofProperties;
 import dev.patchproof.exec.BuildRunner;
+import dev.patchproof.integration.IntegrationModel;
+import dev.patchproof.integration.IntegrationService;
+import dev.patchproof.integration.IntegrationTester;
 import dev.patchproof.inventory.MavenProjectLocator;
 import dev.patchproof.exec.CommandRunner;
 import dev.patchproof.jobs.JobHandler;
 import dev.patchproof.jobs.JobQueue;
-import dev.patchproof.remediation.RemediationModel.Artifact;
 import dev.patchproof.remediation.RemediationModel.Build;
 import dev.patchproof.remediation.RemediationModel.Evidence;
 import dev.patchproof.remediation.RemediationModel.FindingInfo;
@@ -19,14 +21,10 @@ import dev.patchproof.scm.GitHubClient;
 import dev.patchproof.scm.GitHubTokenProvider;
 import dev.patchproof.scm.GitWorkspace;
 import java.io.IOException;
-import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.DigestInputStream;
-import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.stream.Stream;
 import org.slf4j.Logger;
@@ -63,12 +61,14 @@ public class RemediationJobHandler implements JobHandler {
     private final RunCoordinator coordinator;
     private final PatchProofProperties props;
     private final BuildRepairer repairer;
+    private final IntegrationService integration;
 
     public RemediationJobHandler(JdbcClient jdbc, ObjectMapper json, RemediationPlanner planner,
                                  CandidateVerifier verifier, BuildRunner builds, CommandRunner commands,
                                  GitHubClient github, GitHubTokenProvider tokens, RunCoordinator coordinator,
-                                 PatchProofProperties props, BuildRepairer repairer) {
+                                 PatchProofProperties props, BuildRepairer repairer, IntegrationService integration) {
         this.repairer = repairer;
+        this.integration = integration;
         this.jdbc = jdbc;
         this.json = json;
         this.planner = planner;
@@ -169,11 +169,22 @@ public class RemediationJobHandler implements JobHandler {
                 heartbeat.run();
             }
 
+            // Run the exact jars of this build next to the current versions of the services it talks to.
+            List<IntegrationModel.Result> tests = List.of();
+            if (integration.covers(a.repoId())) {
+                stage(a, "TESTING");
+                var candidate = verification.passed() && build.passed() ? new IntegrationTester.Candidate(a.repoId(), repo.fullName(),
+                        patchSha, a.baseCommit(), workingCopy, project, build.artifacts()) : null;
+                tests = integration.verify(a.id(), a.repoId(), candidate, logFile, heartbeat);
+                heartbeat.run();
+            }
+
             stage(a, "PUBLISHING");
             boolean ready = verification.passed() && build.passed()
-                    && (repair == null || repair.needsReview().isEmpty());
+                    && (repair == null || repair.needsReview().isEmpty())
+                    && tests.stream().noneMatch(IntegrationModel.Result::blocksPullRequest);
             git.forcePush(cloneUrl, branch);
-            long prId = publish(a, repo, plan, verification, build, repair, ready, patchSha, findings);
+            long prId = publish(a, repo, plan, verification, build, repair, tests, ready, patchSha, findings);
             jdbc.sql("UPDATE remediation_attempt SET pull_request_id = :pr WHERE id = :id")
                     .param("pr", prId).param("id", a.id()).update();
             finish(a, ready ? "PR_READY" : "PR_DRAFT", plan, null);
@@ -216,16 +227,16 @@ public class RemediationJobHandler implements JobHandler {
         String stage = result.ok() ? null : result.timedOut() ? "timeout" : analysis.failedStage() == null ? "build" : analysis.failedStage();
         String note = analysis.failedModule() == null ? null : "failed in module " + analysis.failedModule();
         return new Build(status, command, builds.mode().equals("docker") ? "docker " + props.runner().image() : "local",
-                stage, result.duration().toMillis(), excerpt, result.ok() ? artifacts(workingCopy, project) : List.of(), note);
+                stage, result.duration().toMillis(), excerpt, result.ok() ? BuiltArtifacts.list(workingCopy, project) : List.of(), note);
     }
 
-    private long publish(Attempt a, RepoInfo repo, Plan plan, Verification v, Build b, Repair repair, boolean ready,
+    private long publish(Attempt a, RepoInfo repo, Plan plan, Verification v, Build b, Repair repair, List<IntegrationModel.Result> tests, boolean ready,
                          String patchSha, List<FindingInfo> findings) {
         String branch = props.remediation().branch();
         String runUrl = props.publicUrl() + "/scans/" + a.runId();
         String title = PullRequestRenderer.title(plan);
         String body = PullRequestRenderer.body(new PullRequestRenderer.Input(repo.fullName(), a.runId(), runUrl,
-                a.baseCommit(), patchSha, plan, v, b, repair, ready, findings));
+                a.baseCommit(), patchSha, plan, v, b, repair, tests, ready, findings));
 
         // Reconcile first: a previous attempt may have created the PR before failing.
         var existing = github.findOpenByHead(repo.fullName(), branch);
@@ -238,10 +249,11 @@ public class RemediationJobHandler implements JobHandler {
         } else {
             pr = github.create(repo.fullName(), title, branch, repo.defaultBranch(), body, !ready);
         }
-        String description = ready ? (repair != null && repair.repaired()
-                ? "Upgrade verified: advisories cleared, build passed after automated repair"
-                : "Upgrade verified: advisories cleared, build passed")
-                : "Not ready: " + String.join("; ", PullRequestRenderer.draftReasons(v, b, repair));
+        boolean tested = !tests.isEmpty() && tests.stream().allMatch(IntegrationModel.Result::passed);
+        String description = ready ? "Upgrade verified: advisories cleared, build passed"
+                + (repair != null && repair.repaired() ? " after automated repair" : "")
+                + (tested ? ", integration tests passed" : "")
+                : "Not ready: " + String.join("; ", PullRequestRenderer.draftReasons(v, b, repair, tests));
         if (description.length() > 140) description = description.substring(0, 139) + "…";
         github.createStatus(repo.fullName(), patchSha, ready ? "success" : "failure", description, runUrl);
 
@@ -360,24 +372,6 @@ public class RemediationJobHandler implements JobHandler {
         plan.changes().forEach(c -> msg.append("- ").append(c.packageName()).append(" ").append(c.fromVersion())
                 .append(" -> ").append(c.toVersion()).append(" (").append(String.join(", ", c.advisories())).append(")\n"));
         return msg.toString();
-    }
-
-    private static List<Artifact> artifacts(Path workingCopy, Path project) throws IOException {
-        List<Artifact> out = new ArrayList<>();
-        try (Stream<Path> files = Files.walk(project, 4)) {
-            for (Path p : files.filter(f -> f.getParent() != null && f.getParent().getFileName().toString().equals("target"))
-                    .filter(f -> f.toString().endsWith(".jar") || f.toString().endsWith(".war"))
-                    .filter(f -> !f.toString().matches(".*-(sources|javadoc|tests)\\.jar$")).sorted().toList()) {
-                MessageDigest md = MessageDigest.getInstance("SHA-256");
-                try (InputStream in = new DigestInputStream(Files.newInputStream(p), md)) {
-                    in.transferTo(java.io.OutputStream.nullOutputStream());
-                }
-                out.add(new Artifact(workingCopy.relativize(p).toString(), HexFormat.of().formatHex(md.digest()), Files.size(p)));
-            }
-        } catch (java.security.NoSuchAlgorithmException e) {
-            throw new IllegalStateException(e);
-        }
-        return out;
     }
 
     private static String host(String url) {

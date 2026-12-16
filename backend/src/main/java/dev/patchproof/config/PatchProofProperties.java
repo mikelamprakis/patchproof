@@ -20,6 +20,7 @@ public record PatchProofProperties(
         @DefaultValue Notifications notifications,
         @DefaultValue Triggers triggers,
         @DefaultValue Repair repair,
+        @DefaultValue Integration integration,
         @DefaultValue Demo demo) {
 
     /** OSV API client. Point base-url at the demo mock to replay recorded fixtures. */
@@ -123,14 +124,16 @@ public record PatchProofProperties(
             @DefaultValue("30s") Duration changeDelay) {}
 
     /**
-     * Bounded AI repair of a build that an upgrade broke. provider: none (off), anthropic (Claude; the key comes
-     * from api-key or ANTHROPIC_API_KEY), or recorded (replays demo/repair-fixtures, for the demo and tests).
+     * Bounded AI repair of a build that an upgrade broke. provider: none (off), anthropic (Claude; model defaults
+     * to claude-opus-5-5, the key comes from api-key or ANTHROPIC_API_KEY), openai (any OpenAI-compatible server at
+     * base-url, default OpenAI; model required; the key comes from api-key, or OPENAI_API_KEY for OpenAI itself),
+     * or recorded (replays demo/repair-fixtures, for the demo and tests).
      * Repositories opt in individually. The model only proposes edits; PatchProof applies them within the limits
      * below and reruns the original build itself.
      */
     public record Repair(
             @DefaultValue("none") String provider,
-            @DefaultValue("claude-opus-5-5") String model,
+            String model,
             @DefaultValue("high") String effort,
             String apiKey,
             @DefaultValue("3") int maxAttempts,
@@ -138,7 +141,21 @@ public record PatchProofProperties(
             @DefaultValue("12") int maxTurns,
             @DefaultValue("60") int maxChangedLines,
             @DefaultValue("100000") int maxFileBytes,
-            String recordedFile) {}
+            String recordedFile,
+            String baseUrl) {}
+
+    /**
+     * Cross-service integration tests in throwaway containers (they always need Docker, whatever runner.mode is).
+     * image runs the services' jars, sends the handshakes and runs the test command, so it needs Java, curl, bash
+     * and Maven; unset means runner.image. Limits are per container.
+     */
+    public record Integration(
+            String image,
+            @DefaultValue("1") String cpus,
+            @DefaultValue("512m") String memory,
+            @DefaultValue("30s") Duration requestTimeout,
+            @DefaultValue("15m") Duration suiteTimeout,
+            @DefaultValue("10m") Duration pullTimeout) {}
 
     public record Demo(@DefaultValue MockOsv mockOsv, @DefaultValue MockGitHub mockGithub) {}
 
