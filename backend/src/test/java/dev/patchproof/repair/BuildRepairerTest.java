@@ -188,7 +188,7 @@ class BuildRepairerTest {
         Change change = new Change("lib:lib", "1.0", "2.0", "VERSION", "pom.xml", "version bumped", List.of(),
                 List.of("GHSA-test"), List.of(), List.of(), List.of());
         return new BuildRepairer.Context(repo, repo, git, base, new Plan(List.of(change), List.of()), failed(),
-                builds::get, "PatchProof", "pp@example.invalid", () -> {});
+                builds::get, "PatchProof", "pp@example.invalid", () -> {}, "Maven");
     }
 
     private static Build failed() {

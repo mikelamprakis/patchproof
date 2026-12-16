@@ -2,10 +2,12 @@ package dev.patchproof.remediation;
 
 import dev.patchproof.config.PatchProofProperties;
 import dev.patchproof.exec.BuildRunner;
+import dev.patchproof.ecosystem.EcosystemAdapter;
+import dev.patchproof.ecosystem.Ecosystems;
 import dev.patchproof.integration.IntegrationModel;
 import dev.patchproof.integration.IntegrationService;
 import dev.patchproof.integration.IntegrationTester;
-import dev.patchproof.inventory.MavenProjectLocator;
+import dev.patchproof.inventory.ProjectLocator;
 import dev.patchproof.exec.CommandRunner;
 import dev.patchproof.jobs.JobHandler;
 import dev.patchproof.jobs.JobQueue;
@@ -61,12 +63,15 @@ public class RemediationJobHandler implements JobHandler {
     private final RunCoordinator coordinator;
     private final PatchProofProperties props;
     private final BuildRepairer repairer;
+    private final Ecosystems ecosystems;
     private final IntegrationService integration;
 
     public RemediationJobHandler(JdbcClient jdbc, ObjectMapper json, RemediationPlanner planner,
                                  CandidateVerifier verifier, BuildRunner builds, CommandRunner commands,
                                  GitHubClient github, GitHubTokenProvider tokens, RunCoordinator coordinator,
-                                 PatchProofProperties props, BuildRepairer repairer, IntegrationService integration) {
+                                 PatchProofProperties props, BuildRepairer repairer, IntegrationService integration,
+                                 Ecosystems ecosystems) {
+        this.ecosystems = ecosystems;
         this.repairer = repairer;
         this.integration = integration;
         this.jdbc = jdbc;
@@ -115,15 +120,25 @@ public class RemediationJobHandler implements JobHandler {
             }
 
             stage(a, "PATCHING");
+            builds.stopLeftovers(workingCopy, logFile);
             deleteRecursively(workingCopy);
             String branch = props.remediation().branch();
             String cloneUrl = cloneUrl(repo);
             String token = cloneUrl.startsWith("https://") ? tokens.tokenFor(repo.fullName()) : null;
             GitWorkspace git = new GitWorkspace(commands, workingCopy, logFile, token);
             git.cloneAt(cloneUrl, a.baseCommit(), branch);
-            // Maven runs in the project folder (the root, or e.g. backend/ in a monorepo); paths stay repo-relative.
-            Path project = MavenProjectLocator.resolve(workingCopy, repo.projectDir());
-            Plan plan = planner.apply(workingCopy, project, decision);
+            // The tools run in the project folder (the root, or e.g. backend/ in a monorepo); paths stay repo-relative.
+            Path project = ProjectLocator.resolve(workingCopy, repo.projectDir());
+            EcosystemAdapter ecosystem = ecosystems.of(findings.getFirst().ecosystem());
+            if (!ecosystem.isProject(project)) {
+                throw new IllegalStateException("The project folder no longer holds a project of the kind that was scanned: "
+                        + ecosystem.describe() + ". Take the inventory again.");
+            }
+            Plan plan = ecosystem.apply(workingCopy, project, decision, logFile, heartbeat);
+            if (plan.changes().isEmpty()) {
+                finish(a, "BLOCKED", plan, null);
+                return;
+            }
             String patchSha = git.commit(RemediationPlanner.changedFiles(workingCopy, plan), commitMessage(plan),
                     props.remediation().commitAuthorName(), props.remediation().commitAuthorEmail());
             jdbc.sql("""
@@ -134,13 +149,13 @@ public class RemediationJobHandler implements JobHandler {
             heartbeat.run();
 
             stage(a, "RESOLVING");
-            Verification verification = verifier.verify(project, logFile, plan, findings);
+            Verification verification = verifier.verify(ecosystem, project, logFile, plan, findings);
             save(a, "verification", verification);
             heartbeat.run();
 
             stage(a, "BUILDING");
-            Build build = verification.resolved() ? build(workingCopy, project, logFile, repo)
-                    : new Build("NOT_RUN", buildCommand(repo), builds.mode(), "dependency-resolution", 0, List.of(),
+            Build build = verification.resolved() ? build(ecosystem, workingCopy, project, logFile, repo)
+                    : new Build("NOT_RUN", ecosystem.build(project, command(repo)).describe(), builds.mode(), "dependency-resolution", 0, List.of(),
                     List.of(), "Skipped because the patched project could not be resolved.");
             save(a, "build", build);
             heartbeat.run();
@@ -154,8 +169,8 @@ public class RemediationJobHandler implements JobHandler {
                 } else {
                     stage(a, "REPAIRING");
                     var result = repairer.repair(new BuildRepairer.Context(workingCopy, project, git, a.baseCommit(), plan,
-                            build, () -> build(workingCopy, project, logFile, repo),
-                            props.remediation().commitAuthorName(), props.remediation().commitAuthorEmail(), heartbeat));
+                            build, () -> build(ecosystem, workingCopy, project, logFile, repo),
+                            props.remediation().commitAuthorName(), props.remediation().commitAuthorEmail(), heartbeat, ecosystem.ecosystem()));
                     repair = result.repair();
                     build = result.build();
                     if (result.commit() != null) {
@@ -216,23 +231,27 @@ public class RemediationJobHandler implements JobHandler {
 
     // --- stages -------------------------------------------------------------------------------------------------
 
-    private Build build(Path workingCopy, Path project, Path logFile, RepoInfo repo) throws IOException {
-        String command = buildCommand(repo);
-        long before = Files.exists(logFile) ? Files.readAllLines(logFile).size() : 0;
-        var result = builds.run(project, BuildRunner.parse(command), logFile, props.remediation().buildTimeout());
-        List<String> lines = Files.readAllLines(logFile);
-        List<String> buildLines = lines.subList((int) Math.min(before, lines.size()), lines.size());
-        var analysis = MavenLogAnalyzer.analyze(buildLines);
-        // Make paths project-relative. Maven may print the real path (e.g. /private/var/... for /var/... on macOS).
-        String root = project.toString() + "/";
-        String realRoot = project.toRealPath().toString() + "/";
-        List<String> excerpt = analysis.excerpt().stream()
-                .map(l -> l.replace(realRoot, "").replace(root, "").replace("/workspace/", "")).toList();
-        String status = result.timedOut() ? "TIMED_OUT" : result.ok() ? "PASSED" : "FAILED";
-        String stage = result.ok() ? null : result.timedOut() ? "timeout" : analysis.failedStage() == null ? "build" : analysis.failedStage();
-        String note = analysis.failedModule() == null ? null : "failed in module " + analysis.failedModule();
-        return new Build(status, command, builds.mode().equals("docker") ? "docker " + props.runner().image() : "local",
-                stage, result.duration().toMillis(), excerpt, result.ok() ? BuiltArtifacts.list(workingCopy, project) : List.of(), note);
+    private Build build(EcosystemAdapter ecosystem, Path workingCopy, Path project, Path logFile, RepoInfo repo) throws IOException {
+        var plan = ecosystem.build(project, command(repo));
+        String runner = builds.mode().equals("docker") ? "docker " + ecosystem.sandbox().image() : "local";
+        long millis = 0;
+        for (var step : plan.steps()) {
+            long before = Files.exists(logFile) ? Files.readAllLines(logFile).size() : 0;
+            var result = builds.run(ecosystem.sandbox(), project, step.command(), logFile, props.remediation().buildTimeout());
+            millis += result.duration().toMillis();
+            if (result.ok()) continue;
+            List<String> lines = Files.readAllLines(logFile);
+            var analysis = ecosystem.analyze(step.stage(), lines.subList((int) Math.min(before, lines.size()), lines.size()));
+            // Make paths project-relative. Tools may print the real path (e.g. /private/var/... for /var/... on macOS).
+            String root = project.toString() + "/";
+            String realRoot = project.toRealPath().toString() + "/";
+            List<String> excerpt = analysis.excerpt().stream()
+                    .map(l -> l.replace(realRoot, "").replace(root, "").replace("/workspace/", "")).toList();
+            return new Build(result.timedOut() ? "TIMED_OUT" : "FAILED", plan.describe(), runner,
+                    result.timedOut() ? "timeout" : analysis.failedStage(), millis, excerpt, List.of(),
+                    analysis.failedModule() == null ? null : "failed in module " + analysis.failedModule());
+        }
+        return new Build("PASSED", plan.describe(), runner, null, millis, List.of(), ecosystem.artifacts(workingCopy, project), plan.note());
     }
 
     private long publish(Attempt a, RepoInfo repo, Plan plan, Verification v, Build b, Repair repair, List<IntegrationModel.Result> tests, boolean ready,
@@ -316,6 +335,8 @@ public class RemediationJobHandler implements JobHandler {
                                 WHERE o.finding_id = f.id AND o.snapshot_id = f.last_seen_snapshot_id)::text AS paths
                         FROM finding f LEFT JOIN advisory a ON a.id = f.canonical_advisory_id
                         WHERE f.repository_id = :repo AND f.status = 'OPEN'
+                          AND f.ecosystem = (SELECT s.ecosystem FROM repository r JOIN dependency_snapshot s
+                                             ON s.id = r.current_snapshot_id WHERE r.id = :repo)
                         ORDER BY f.package_name, f.version, f.canonical_advisory_id""")
                 .param("repo", repoId)
                 .query((rs, n) -> {
@@ -367,9 +388,9 @@ public class RemediationJobHandler implements JobHandler {
         return repo.cloneUrl() != null ? repo.cloneUrl() : props.github().webUrl() + "/" + repo.fullName() + ".git";
     }
 
-    private String buildCommand(RepoInfo repo) {
-        return repo.buildCommand() != null && !repo.buildCommand().isBlank() ? repo.buildCommand()
-                : props.remediation().defaultBuildCommand();
+    /** The operator's own build command, or null for the ecosystem's default. */
+    private static String command(RepoInfo repo) {
+        return repo.buildCommand() != null && !repo.buildCommand().isBlank() ? repo.buildCommand() : null;
     }
 
     private static String commitMessage(Plan plan) {

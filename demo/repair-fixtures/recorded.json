@@ -30,6 +30,26 @@
           }
         ]
       ]
+    },
+    {
+      "name": "jinja2-markup-moved",
+      "whenPromptContains": "from jinja2 import Environment, Markup",
+      "attempts": [
+        [
+          {
+            "text": "Jinja2 3.1 no longer re-exports Markup; it lives in MarkupSafe, which Jinja2 already depends on.",
+            "calls": [
+              {"name": "replace_in_file", "input": {
+                "path": "mailer/invoice.py",
+                "old_text": "from jinja2 import Environment, Markup\n",
+                "new_text": "from jinja2 import Environment\nfrom markupsafe import Markup\n"}}
+            ]
+          },
+          {
+            "text": "Imported Markup from markupsafe, because Jinja2 3.1 removed its own export. The behaviour is the same class as before."
+          }
+        ]
+      ]
     }
   ]
 }

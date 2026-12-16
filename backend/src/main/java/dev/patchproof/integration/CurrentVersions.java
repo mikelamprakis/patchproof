@@ -3,7 +3,7 @@ package dev.patchproof.integration;
 import dev.patchproof.config.PatchProofProperties;
 import dev.patchproof.exec.BuildRunner;
 import dev.patchproof.exec.CommandRunner;
-import dev.patchproof.inventory.MavenProjectLocator;
+import dev.patchproof.inventory.ProjectLocator;
 import dev.patchproof.remediation.BuiltArtifacts;
 import dev.patchproof.remediation.RemediationModel.Artifact;
 import dev.patchproof.scm.GitHubTokenProvider;
@@ -79,6 +79,10 @@ public class CurrentVersions {
         Path workingCopy = root.resolve("checkout");
         try {
             Path project = checkout(repo, commit, workingCopy, log);
+            if (!Files.isRegularFile(project.resolve("pom.xml"))) {
+                throw new IllegalStateException("Containers can only start Java services, and " + repo.fullName()
+                        + " is not a Maven project. Use the \"Your CI\" option for this setup.");
+            }
             var result = builds.run(project, BuildRunner.parse(command), log, props.remediation().buildTimeout());
             if (!result.ok()) {
                 throw new IllegalStateException("The current version of " + repo.fullName() + " (" + commit.substring(0, 12)
@@ -105,7 +109,7 @@ public class CurrentVersions {
         String url = repo.cloneUrl() != null ? repo.cloneUrl() : props.github().webUrl() + "/" + repo.fullName() + ".git";
         String token = url.startsWith("https://") ? tokens.tokenFor(repo.fullName()) : null;
         new GitWorkspace(commands, workingCopy, log, token).cloneAt(url, commit, "patchproof-integration");
-        return MavenProjectLocator.resolve(workingCopy, repo.projectDir());
+        return ProjectLocator.resolve(workingCopy, repo.projectDir());
     }
 
     Path root() {

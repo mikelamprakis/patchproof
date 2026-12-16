@@ -35,6 +35,10 @@ const STRATEGY: Record<string, string> = {
   VERSION_PROPERTY: "Property edited",
   PROPERTY_OVERRIDE: "Property override",
   MANAGED_PIN: "Managed pin",
+  MANIFEST: "Version edited",
+  LOCKFILE: "Lockfile only",
+  OVERRIDE: "Override added",
+  PIN: "Pin added",
 };
 
 export function ScanDetailPage() {
@@ -204,7 +208,7 @@ function AttemptCard({ attempt: a, onRetried }: { attempt: Attempt; onRetried: (
             />
             <Check
               ok={a.build ? a.build.status === "PASSED" : null}
-              label={a.build ? (a.build.status === "PASSED" ? "Build and tests passed" : a.build.status === "NOT_RUN" ? "Build not run" : `Build failed${a.build.failedStage ? ` at ${a.build.failedStage}` : ""}`) : "Build"}
+              label={a.build ? (a.build.status === "PASSED" ? (a.build.note ? "Passed, with a note" : "Build and tests passed") : a.build.status === "NOT_RUN" ? "Build not run" : `Build failed${a.build.failedStage ? ` at ${a.build.failedStage}` : ""}`) : "Build"}
               detail={a.build ? `${a.build.command} · ${(a.build.durationMs / 1000).toFixed(1)} s${a.build.note ? ` · ${a.build.note}` : ""}` : undefined}
             />
             {a.repair && a.repair.status !== "UNAVAILABLE" && (

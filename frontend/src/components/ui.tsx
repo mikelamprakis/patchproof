@@ -122,7 +122,7 @@ export function PathView({ path }: { path: DependencyPath }) {
           <span className={`path-node ${i === 0 ? "module" : i === path.path.length - 1 ? "target" : ""}`}>{node}</span>
         </span>
       ))}
-      {path.scope !== "compile" && <span className="badge outline">{path.scope}</span>}
+      {path.scope !== "compile" && path.scope !== "prod" && <span className="badge outline">{path.scope}</span>}
     </div>
   );
 }

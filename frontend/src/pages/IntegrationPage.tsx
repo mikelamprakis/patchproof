@@ -412,7 +412,7 @@ function SetupForm({ setup, repos, onSaved, onCancel }: {
                   Repository
                   <select value={s.repositoryId} onChange={(e) => pickRepo(s, e.target.value)} required>
                     <option value="" disabled>Pick a repository</option>
-                    {choices.map((r) => <option key={r.id} value={r.id}>{r.fullName}</option>)}
+                    {choices.map((r) => {const other = !ci && !!r.ecosystem && r.ecosystem !== "Maven"; return <option key={r.id} value={r.id} disabled={other}>{r.fullName}{other ? " (not Java: use Your CI)" : ""}</option>;})}
                   </select>
                 </label>
                 <label className="field">

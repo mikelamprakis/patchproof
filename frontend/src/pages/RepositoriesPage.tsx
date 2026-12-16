@@ -102,7 +102,7 @@ export function RepositoriesPage() {
             <GitBranch size={32} aria-hidden />
             <p>
               No repositories yet. <Link to="/github">Install the GitHub App</Link> on the repositories to watch, or add
-              one by hand and upload its dependency tree from CI.
+              one by hand.
             </p>
           </div>
         )}
@@ -135,6 +135,8 @@ export function RepositoriesPage() {
   );
 }
 
+const ECOSYSTEM: Record<string, string> = { Maven: "Maven", npm: "npm", PyPI: "Python" };
+
 function RepoRow({ repo, checked, onToggle, onChanged, repair }: {
   repo: Repository; checked: boolean; onToggle: () => void; onChanged: () => void; repair: RepairStatus | null;
 }) {
@@ -156,8 +158,9 @@ function RepoRow({ repo, checked, onToggle, onChanged, repair }: {
               <GithubLogo aria-hidden /> App
             </span>
           ) : null}
+          {repo.ecosystem && <span className="badge outline">{ECOSYSTEM[repo.ecosystem] ?? repo.ecosystem}</span>}
           {repo.effectiveProjectDir && (
-            <span className="badge outline" title={`Maven project in ${repo.effectiveProjectDir}/${repo.projectDir == null ? " (detected)" : ""}`}>
+            <span className="badge outline" title={`Project in ${repo.effectiveProjectDir}/${repo.projectDir == null ? " (detected)" : ""}`}>
               <FolderSimple aria-hidden /> {repo.effectiveProjectDir}/
             </span>
           )}
@@ -234,6 +237,8 @@ function AiRepairToggle({ repo, repair, onChanged }: { repo: Repository; repair:
 
 /** What PatchProof's own inventory job is doing (GitHub App repositories), or that a CI upload is awaited. */
 function InventoryState({ repo, onChanged }: { repo: Repository; onChanged: () => void }) {
+  // A good inventory only needs words when it leaves something out.
+  const note = repo.inventoryNote?.match(/(not covered: .*|Not every version .*)$/i)?.[1];
   switch (repo.inventoryStatus) {
     case "QUEUED":
     case "RESOLVING":
@@ -247,19 +252,27 @@ function InventoryState({ repo, onChanged }: { repo: Repository; onChanged: () =
       return (
         <div className="inv-note">
           <span className={`badge ${repo.inventoryStatus === "FAILED" ? "fail" : "outline"}`}>
-            {repo.inventoryStatus === "FAILED" ? "Inventory failed" : "Not a Maven build"}
+            {repo.inventoryStatus === "FAILED" ? "Inventory failed" : "Not supported"}
           </span>
           {repo.inventoryNote && <div className="subtle">{repo.inventoryNote}</div>}
-          {repo.source === "GITHUB_APP" && !repo.removedAt && <RecheckButton repo={repo} onQueued={onChanged} />}
+          {!repo.removedAt && <RecheckButton repo={repo} onQueued={onChanged} />}
         </div>
       );
     default:
-      return repo.commitSha ? null : <span className="subtle">Waiting for CI upload</span>;
+      return (
+        <div className="inv-note">
+          {!repo.commitSha && <span className="subtle">No inventory yet</span>}
+          {note && <div className="subtle">{note}</div>}
+          {repo.source === "MANUAL" && !repo.removedAt && (
+            <RecheckButton repo={repo} onQueued={onChanged} label={repo.commitSha ? "Check again" : "Take inventory"} />
+          )}
+        </div>
+      );
   }
 }
 
-/** Takes an app repository's inventory again at its current head (after a fix or a project-folder change). */
-function RecheckButton({ repo, onQueued }: { repo: Repository; onQueued: () => void }) {
+/** Takes a repository's inventory again at its current head (after a fix or a project-folder change). */
+function RecheckButton({ repo, onQueued, label = "Check again" }: { repo: Repository; onQueued: () => void; label?: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const recheck = async () => {
@@ -276,8 +289,8 @@ function RecheckButton({ repo, onQueued }: { repo: Repository; onQueued: () => v
   };
   return (
     <div>
-      <button className="link-btn" onClick={recheck} disabled={busy} aria-label={`Check ${repo.fullName} again`}>
-        {busy ? "Queuing…" : "Check again"}
+      <button className="link-btn" onClick={recheck} disabled={busy} aria-label={`${label}: ${repo.fullName}`}>
+        {busy ? "Queuing…" : label}
       </button>
       {error && <div className="subtle" role="alert">{error}</div>}
     </div>
@@ -332,7 +345,8 @@ function RegisterRepository({ onRegistered }: { onRegistered: () => void }) {
           <div className="alert success" role="status">
             <div className="stack" style={{ gap: 8, minWidth: 0 }}>
               <p>
-                <strong>{token.repo}</strong> registered. Store this ingest token as the CI secret
+                <strong>{token.repo}</strong> registered. Use "Take inventory" below to read its dependencies now, or let your CI report
+                new commits: store this ingest token as the CI secret
                 <code> PATCHPROOF_INGEST_TOKEN</code>. It is shown only once.
               </p>
               <div className="row">
@@ -364,9 +378,9 @@ function RegisterRepository({ onRegistered }: { onRegistered: () => void }) {
             </label>
             <label className="field" style={{ flex: "1 1 220px" }}>
               Build command <span className="field-help">(optional)</span>
-              <input type="text" placeholder="mvn -B -ntp verify" value={buildCommand}
+              <input type="text" placeholder="Chosen by project type" value={buildCommand}
                 onChange={(e) => setBuildCommand(e.target.value)} aria-describedby="build-help" />
-              <span id="build-help" className="field-help">Runs in an isolated container, no shell.</span>
+              <span id="build-help" className="field-help">For example mvn -B verify, or npm run test:ci. Runs in an isolated container, no shell.</span>
             </label>
             <button className="btn btn-primary" type="submit" disabled={busy || !fullName.trim()} style={{ marginBottom: 26 }}>
               {busy ? "Adding…" : "Add"}

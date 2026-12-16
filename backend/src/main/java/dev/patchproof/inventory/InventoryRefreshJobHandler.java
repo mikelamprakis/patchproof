@@ -1,6 +1,8 @@
 package dev.patchproof.inventory;
 
 import dev.patchproof.config.PatchProofProperties;
+import dev.patchproof.ecosystem.EcosystemAdapter;
+import dev.patchproof.ecosystem.Ecosystems;
 import dev.patchproof.exec.CommandRunner;
 import dev.patchproof.jobs.JobHandler;
 import dev.patchproof.jobs.JobQueue;
@@ -19,9 +21,9 @@ import org.springframework.stereotype.Component;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * Takes a dependency inventory without CI: clones the repository at an exact default-branch commit, resolves the
- * Maven tree in the build sandbox and imports it as the current snapshot. Repositories that are not Maven builds
- * are marked UNSUPPORTED rather than failing. A repository with CI uploads can use both: snapshots are idempotent
+ * Takes a dependency inventory without CI: clones the repository at an exact default-branch commit, resolves its
+ * dependencies and imports them as the current snapshot. Repositories without a supported project are marked
+ * UNSUPPORTED rather than failing. A repository with CI uploads can use both: snapshots are idempotent
  * per commit.
  */
 @Component
@@ -35,19 +37,19 @@ public class InventoryRefreshJobHandler implements JobHandler {
     private final ObjectMapper json;
     private final RepositoryService repositories;
     private final SnapshotService snapshots;
-    private final MavenTreeResolver resolver;
+    private final Ecosystems ecosystems;
     private final CommandRunner commands;
     private final GitHubTokenProvider tokens;
     private final PatchProofProperties props;
 
     public InventoryRefreshJobHandler(JdbcClient jdbc, ObjectMapper json, RepositoryService repositories,
-                                      SnapshotService snapshots, MavenTreeResolver resolver, CommandRunner commands,
+                                      SnapshotService snapshots, Ecosystems ecosystems, CommandRunner commands,
                                       GitHubTokenProvider tokens, PatchProofProperties props) {
         this.jdbc = jdbc;
         this.json = json;
         this.repositories = repositories;
         this.snapshots = snapshots;
-        this.resolver = resolver;
+        this.ecosystems = ecosystems;
         this.commands = commands;
         this.tokens = tokens;
         this.props = props;
@@ -103,41 +105,44 @@ public class InventoryRefreshJobHandler implements JobHandler {
             // The operator's folder wins; otherwise find the project (root, or e.g. backend/ in a monorepo).
             String override = row[2];
             String projectDir;
+            EcosystemAdapter ecosystem;
             String also = "";
             if (override != null) {
                 projectDir = override;
-                if (!MavenTreeResolver.isMavenProject(MavenProjectLocator.resolve(workingCopy, projectDir))) {
-                    status(repoId, "UNSUPPORTED", "No pom.xml in the configured project folder "
-                            + (projectDir.isEmpty() ? "(repository root)" : projectDir + "/") + ".");
+                Path dirPath = ProjectLocator.resolve(workingCopy, projectDir);
+                ecosystem = ecosystems.at(dirPath).orElse(null);
+                if (ecosystem == null) {
+                    String missing = ecosystems.missing(dirPath);
+                    status(repoId, "UNSUPPORTED", missing != null ? missing : "No supported project in the configured folder "
+                            + (projectDir.isEmpty() ? "(repository root)" : projectDir + "/") + ". Supported: " + ecosystems.supported() + ".");
                     return;
                 }
             } else {
-                var found = MavenProjectLocator.detect(workingCopy);
+                var found = ecosystems.detect(workingCopy);
                 jdbc.sql("UPDATE repository SET detected_project_dir = :d WHERE id = :id").param("d", found.dir())
                         .param("id", repoId).update();
-                if (found.dir() == null) {
-                    status(repoId, "UNSUPPORTED", "No Maven project (pom.xml) found in the top " + MavenProjectLocator.MAX_DEPTH
-                            + " folder levels. PatchProof handles Maven builds today; npm and Python support is planned.");
+                if (found.adapter() == null) {
+                    status(repoId, "UNSUPPORTED", found.note());
                     return;
                 }
+                ecosystem = found.adapter();
                 projectDir = found.dir();
                 if (!found.others().isEmpty()) {
-                    also = "; also found Maven projects in " + String.join(", ", found.others().stream().map(o -> o + "/").toList())
-                            + " (set the project folder to choose)";
+                    also = "; not covered: other projects in " + String.join(", ", found.others()) + " (set the project folder to choose)";
                 }
             }
-            Path project = MavenProjectLocator.resolve(workingCopy, projectDir);
-            var resolved = resolver.resolve(project, logFile);
+            Path project = ProjectLocator.resolve(workingCopy, projectDir);
+            var resolved = ecosystem.inventory(project, logFile);
             if (!resolved.ok()) {
                 // Deterministic for this commit: record it and wait for the next commit instead of retrying.
-                status(repoId, "FAILED", resolved.timedOut() ? "Dependency resolution timed out."
-                        : "Maven could not resolve the dependency tree at " + commit.substring(0, 12) + ". See the log.");
+                status(repoId, "FAILED", resolved.note() + " Commit " + commit.substring(0, 12) + ". See the log.");
                 return;
             }
-            var result = snapshots.importMaven(repo, commit, "refs/heads/" + repo.defaultBranch(), resolved.modules(),
-                    "PATCHPROOF");
-            status(repoId, "OK", result.modules() + " modules, " + result.packages() + " packages at "
-                    + commit.substring(0, 12) + (projectDir.isEmpty() ? "" : " in " + projectDir + "/") + also);
+            var result = snapshots.importModules(repo, commit, "refs/heads/" + repo.defaultBranch(), ecosystem.ecosystem(),
+                    resolved.modules(), "PATCHPROOF");
+            status(repoId, "OK", ecosystem.ecosystem() + ": " + result.modules() + " modules, " + result.packages() + " packages at "
+                    + commit.substring(0, 12) + (projectDir.isEmpty() ? "" : " in " + projectDir + "/") + also
+                    + (resolved.note() == null ? "" : ". " + resolved.note()));
         } catch (IOException | RuntimeException e) {
             status(repoId, "FAILED", "Could not take the inventory: " + e.getMessage());
             throw e;

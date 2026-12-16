@@ -32,7 +32,7 @@ public class AdvisoryStore {
             for (JsonNode a : raw.path("affected")) {
                 JsonNode pkg = a.path("package");
                 if (pkg.path("ecosystem").asString("").equals(ecosystem)
-                        && pkg.path("name").asString("").equals(packageName)) {
+                        && PackageKey.sameName(ecosystem, pkg.path("name").asString(""), packageName)) {
                     out.add(a);
                 }
             }

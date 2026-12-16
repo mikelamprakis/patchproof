@@ -34,7 +34,7 @@ public record PatchProofProperties(
 
     public record Jobs(
             @DefaultValue("true") boolean workerEnabled,
-            @DefaultValue("10m") Duration lease,
+            @DefaultValue("2m") Duration lease,
             @DefaultValue("5s") Duration retryBaseDelay) {}
 
     /**
@@ -60,7 +60,7 @@ public record PatchProofProperties(
 
     /**
      * Where repository code runs (dependency resolution and builds). "docker" runs each step in a throwaway
-     * container with no credentials and CPU/memory limits; "local" runs Maven directly (tests, trusted repos).
+     * container with no credentials and CPU/memory limits; "local" runs the tools directly (tests, trusted repos).
      */
     public record Runner(
             @DefaultValue("docker") String mode,
@@ -70,7 +70,12 @@ public record PatchProofProperties(
             @DefaultValue("3g") String memory,
             // When PatchProof itself runs in a container, the working copies live in this named volume (mounted
             // at work-dir). Build containers then get just their working copy's folder of it, not a host path.
-            String workVolume) {}
+            String workVolume,
+            // npm and Python projects run in their own images; downloads are cached in their own volumes.
+            @DefaultValue("node:22-bookworm-slim") String npmImage,
+            @DefaultValue("patchproof-npm-cache") String npmCacheVolume,
+            @DefaultValue("ghcr.io/astral-sh/uv:python3.13-bookworm-slim") String pythonImage,
+            @DefaultValue("patchproof-python-cache") String pythonCacheVolume) {}
 
     /** GitHub REST/GraphQL endpoints. The demo points them at the in-app mock. */
     public record GitHub(
@@ -107,7 +112,9 @@ public record PatchProofProperties(
         }
     }
 
-    public record Registry(@DefaultValue("https://repo1.maven.org/maven2") String mavenUrl) {}
+    public record Registry(@DefaultValue("https://repo1.maven.org/maven2") String mavenUrl,
+                           @DefaultValue("https://registry.npmjs.org") String npmUrl,
+                           @DefaultValue("https://pypi.org/simple") String pypiUrl) {}
 
     public record Notifications(
             @DefaultValue List<String> recipients,

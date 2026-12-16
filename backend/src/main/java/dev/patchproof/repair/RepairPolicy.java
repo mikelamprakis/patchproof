@@ -35,6 +35,13 @@ public final class RepairPolicy {
     private static final Pattern SOURCE = Pattern.compile("(^|/)src/(main|test)/(java|kotlin|groovy|scala)/.+\\.(java|kt|groovy|scala)$");
     private static final Pattern RESOURCE = Pattern.compile("(^|/)src/(main|test)/resources/.+\\.(properties|ya?ml|xml|json)$");
     private static final Pattern TEST = Pattern.compile("(^|/)src/test/");
+    private static final Pattern NPM_SOURCE = Pattern.compile("\\.(js|jsx|ts|tsx|mjs|cjs|mts|cts|vue|svelte)$");
+    private static final Pattern PYTHON_SOURCE = Pattern.compile("\\.py$");
+    private static final Pattern GENERATED = Pattern.compile("(^|/)(node_modules|dist|build|\\.venv|venv|site-packages|vendor|\\.next)/|\\.min\\.js$");
+    private static final Pattern SCRIPT_BUILD = Pattern.compile("(^|/)(setup|noxfile|tasks|hatch_build)\\.py$|(^|/)[^/]*\\.config\\.[cm]?[jt]s$"
+            + "|(^|/)(gulpfile|Gruntfile)[^/]*$|(^|/)(scripts|\\.husky)/");
+    private static final Pattern SCRIPT_TEST = Pattern.compile(
+            "(^|/)(tests?|__tests__|__mocks__|spec|e2e|cypress)/|\\.(test|spec)\\.[cm]?[jt]sx?$|(^|/)(test_[^/]*|[^/]*_test|conftest)\\.py$");
     private static final Pattern SECURITY = Pattern.compile(
             "(security|auth|crypto|cipher|password|credential|secret|token|permission|acl|login|oauth|jwt|saml|csrf)",
             Pattern.CASE_INSENSITIVE);
@@ -62,11 +69,17 @@ public final class RepairPolicy {
     }
 
     public static Decision edit(String path) {
+        return edit(path, "Maven");
+    }
+
+    /** ecosystem: the OSV name of the project's ecosystem, which decides what counts as source code. */
+    public static Decision edit(String path, String ecosystem) {
         Decision read = read(path);
         if (!read.allowed()) return read;
         String p = normalise(path);
         if (CI_OR_DEPLOY.matcher(p).find()) return Decision.refuse("CI and deployment configuration is never edited");
         if (BUILD.matcher(p).find()) return Decision.refuse("build files are managed by the upgrade, not by the repair");
+        if (!ecosystem.equals("Maven")) return editScript(p, ecosystem);
         boolean source = SOURCE.matcher(p).find();
         boolean resource = RESOURCE.matcher(p).find();
         if (!source && !resource) return Decision.refuse("only source code and resources under src/ may be edited");
@@ -74,6 +87,18 @@ public final class RepairPolicy {
         String name = p.toLowerCase(Locale.ROOT);
         if (SECURITY.matcher(name).find()) return Decision.review("security-related code changed");
         if (resource) return Decision.review("application configuration changed");
+        return Decision.OK;
+    }
+
+    /** JavaScript, TypeScript and Python have no fixed source folder, so the file type and what to avoid decide. */
+    private static Decision editScript(String p, String ecosystem) {
+        if (GENERATED.matcher(p).find()) return Decision.refuse("installed and generated files are never edited");
+        if (SCRIPT_BUILD.matcher(p).find()) return Decision.refuse("build files are managed by the upgrade, not by the repair");
+        if (!(ecosystem.equals("npm") ? NPM_SOURCE : PYTHON_SOURCE).matcher(p).find()) {
+            return Decision.refuse("only " + (ecosystem.equals("npm") ? "JavaScript and TypeScript" : "Python") + " source files may be edited");
+        }
+        if (SCRIPT_TEST.matcher(p).find()) return Decision.review("test code changed");
+        if (SECURITY.matcher(p).find()) return Decision.review("security-related code changed");
         return Decision.OK;
     }
 }

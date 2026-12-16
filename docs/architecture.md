@@ -5,8 +5,9 @@
 | Package | Responsibility |
 |---|---|
 | `repository` | Registered repos, per-repo CI ingest token (SHA-256 hashed, constant-time compare) |
-| `inventory` | Parse `dependency:tree -DoutputType=json`, store immutable snapshots per exact commit; `INVENTORY_REFRESH` job resolves the tree itself in the sandbox (GitHub App repos) |
-| `advisory` | OSV client (querybatch + pagination + retries, vulns/{id}), advisory store, Maven range evaluation |
+| `inventory` | Parse `dependency:tree -DoutputType=json`, store immutable snapshots per exact commit; `INVENTORY_REFRESH` job finds the project and resolves it in the sandbox |
+| `ecosystem` | One `EcosystemAdapter` each for Maven, npm and Python: inventory, registry, applying upgrades, build steps, sandbox image, log excerpts |
+| `advisory` | OSV client (querybatch + pagination + retries, vulns/{id}), advisory store, range evaluation with each ecosystem's version order (`VersionScheme`) |
 | `scan` | Scan runs (one model for manual/scheduled/continuous), pipeline job, finding reconciler |
 | `trigger` | Scheduled and continuous triggers (`run_trigger`): settings and validation, `TriggerScheduler` (fires due triggers), repository-change signal |
 | `repair` | Bounded AI repair of a broken build: `BuildRepairer` (the loop), `RepairPolicy` (readable and editable paths), `RepairModel` with Claude (`AnthropicRepairModel`, Java SDK), any OpenAI-compatible server (`OpenAiCompatibleRepairModel`) and recorded answers (`RecordedRepairModel`) |
@@ -59,6 +60,27 @@ Events: `OPENED`, `FIX_ANNOUNCED` (the advisory now lists a fix where it had non
 A finding is resolved only if its package was actually checked: the version left the tree, or OSV answered and
 no longer lists the advisory. Packages whose lookup or advisory fetch failed keep their findings, and the repo
 and run are marked `INCOMPLETE` with a note.
+
+## Ecosystem adapters (milestone 5)
+
+Everything outside `ecosystem` works on (ecosystem, package, version) and never asks which one it is.
+
+- **Inventory.** npm, uv and Poetry lockfiles are only read; no repository code runs. Requirements files are
+  resolved with `uv pip compile` in the sandbox.
+- **Batches.** `UpgradeBatch` applies all upgrades together. If the package manager refuses, it restores the files
+  and tries them one by one, so one impossible upgrade becomes a blocker and the rest go ahead.
+- **npm.** The chosen version is locked exactly first and the range written back afterwards, because npm would take
+  the newest release in the range and the PR must name what was tested. A transitive upgrade is first forced with an
+  override; the override is dropped again if npm keeps the new version without it. Overrides are nested under the
+  requiring package: with `name@version` keys, npm 10 writes a lockfile that its own `npm ci` rejects.
+- **Untrusted files.** `ProjectFiles` reads and writes project files without following symbolic links.
+
+`AdapterToolsTest` runs the real tools. Add `-DargLine=-Dpatchproof.test.runner=docker` to run it in the sandbox
+images, whose tool versions can behave differently from yours.
+
+**Restarts.** Job leases are two minutes and renewed in the background while a job runs, so a stopped server's work
+is claimed again soon after. An attempt starts over from a fresh clone, after stopping build containers that still
+work in its folder. The pull request is found by its branch, so it is updated rather than duplicated.
 
 ## Remediation pipeline (milestone 2)
 

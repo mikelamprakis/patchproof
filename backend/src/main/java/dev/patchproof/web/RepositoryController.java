@@ -22,14 +22,14 @@ public class RepositoryController {
 
     public record RegisterRequest(String fullName, String defaultBranch, String cloneUrl, String buildCommand) {}
 
-    /** projectDir: the Maven project's folder ("" = root); null = detect it automatically. */
+    /** projectDir: the project's folder ("" = root); null = detect it automatically. */
     public record SettingsRequest(String cloneUrl, String buildCommand, String projectDir, Boolean aiRepair) {}
 
     private static final String LIST_SQL = """
             SELECT r.id, r.full_name, r.default_branch, r.enabled, r.clone_url, r.build_command, r.source, r.removed_at,
                    r.inventory_status, r.inventory_note, r.inventory_checked_at, r.ai_repair,
                    r.project_dir, COALESCE(r.project_dir, r.detected_project_dir, '') AS effective_project_dir,
-                   s.id AS snapshot_id, s.commit_sha, s.ref, s.imported_at, s.module_count, s.package_count,
+                   s.id AS snapshot_id, s.ecosystem, s.commit_sha, s.ref, s.imported_at, s.module_count, s.package_count,
                    (SELECT count(*) FROM finding f WHERE f.repository_id = r.id AND f.status = 'OPEN') AS open_findings,
                    (SELECT count(*) FROM finding f WHERE f.repository_id = r.id AND f.status = 'OPEN'
                         AND jsonb_array_length(f.fixed_versions) > 0) AS fixable_findings,

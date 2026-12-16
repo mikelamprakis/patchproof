@@ -138,6 +138,7 @@ public final class PullRequestRenderer {
             md.append("- Result: **").append(b.status().toLowerCase()).append("**")
                     .append(b.failedStage() == null ? "" : " at `" + code(b.failedStage()) + "`")
                     .append(" in ").append(String.format("%.1f", b.durationMs() / 1000.0)).append(" s\n");
+            if (b.note() != null) md.append("- Note: ").append(cell(b.note())).append("\n");
             if (!b.errorExcerpt().isEmpty()) {
                 md.append("\nBuild errors:\n\n```text\n");
                 b.errorExcerpt().forEach(l -> md.append(l.replace("```", "'''")).append("\n"));
@@ -156,7 +157,8 @@ public final class PullRequestRenderer {
         }
 
         md.append("\n### Code changes\n\n");
-        String versionFiles = in.plan().changes().stream().map(Change::file).distinct().map(f -> "`" + code(f) + "`")
+        String versionFiles = java.util.stream.Stream.concat(in.plan().changes().stream().map(Change::file),
+                        in.plan().files() == null ? java.util.stream.Stream.empty() : in.plan().files().stream()).distinct().map(f -> "`" + code(f) + "`")
                 .collect(Collectors.joining(", "));
         Repair r = in.repair();
         if (r == null || "UNAVAILABLE".equals(r.status())) {

@@ -3,8 +3,8 @@
 Free, open-source and self-hosted: PatchProof watches the GitHub repositories you pick for dependencies with
 known vulnerabilities, prepares upgrade pull requests it has built and tested, and emails you a report.
 
-- **Detect.** It takes each repository's resolved Maven dependency tree (direct and transitive) and matches it
-  against [OSV](https://osv.dev). New advisories are caught even when the code has not changed.
+- **Detect.** It takes each repository's resolved Maven, npm or Python dependencies (direct and transitive) and
+  matches them against [OSV](https://osv.dev). New advisories are caught even when the code has not changed.
 - **Patch and verify.** For each vulnerable package it picks a published fixed version, upgrades it on an
   isolated branch, re-resolves to prove the vulnerability is gone, and builds and tests the repository in a
   sandboxed container.
@@ -37,7 +37,7 @@ To run it on a server, with TLS, webhooks and email, see [docs/self-hosting.md](
 
 ## Status
 
-Early, and Maven only for now. Done:
+Early. Maven, npm and Python (uv, Poetry, requirements files) are supported. Done:
 
 - detection (milestone 1);
 - manual remediation with verified pull requests and reports (milestone 2);
@@ -45,12 +45,13 @@ Early, and Maven only for now. Done:
 - self-hosting with Docker Compose;
 - scheduled runs and continuous checks (milestone 3);
 - an optional, bounded AI repair of builds an upgrade breaks (milestone 4, part 1);
-- cross-service integration tests, in containers or in your own CI, set up in the dashboard (milestone 4, part 2).
+- cross-service integration tests, in containers or in your own CI, set up in the dashboard (milestone 4, part 2);
+- npm and Python, runs over mixed repositories, and resuming after a restart (milestone 5).
 
 Next:
 
 - Kafka and gRPC handshakes;
-- npm and Python (milestone 5).
+- several projects in one repository (today: one project folder per repository).
 
 See the [Roadmap](#roadmap) and `CLAUDE.md` for the full product brief.
 
@@ -65,10 +66,10 @@ The rest of this README is for developing PatchProof and running its local demos
 |---|---|
 | `backend/` | Java 21 / Spring Boot 4 modular monolith, PostgreSQL + Flyway, durable DB-backed jobs |
 | `frontend/` | React + Vite + TypeScript operator dashboard |
-| `demo/sample-repos/` | Maven samples: `orders-service` (multi-module; the SnakeYAML 2.0 upgrade breaks compilation), `billing-service` (clean upgrade), `legacy-service` (no fix exists), `shop-orders` and `shop-pricing` (two services that talk to each other) |
+| `demo/sample-repos/` | Maven samples: `orders-service` (multi-module; the SnakeYAML 2.0 upgrade breaks compilation), `billing-service` (clean upgrade), `legacy-service` (no fix exists), `shop-orders` and `shop-pricing` (two services that talk to each other). npm: `web-catalog`. Python: `rates-api` (uv) and `invoice-mailer` (requirements; the Jinja2 3.1 upgrade breaks its tests) |
 | `demo/osv-fixtures/{day1,day2}/` | Real OSV records, recorded from api.osv.dev, replayed by the demo |
 | `demo/ci/` | CI upload script and a GitHub Actions workflow example |
-| `demo/run-milestone1.sh`, `demo/run-milestone2.sh` | Scripted demos |
+| `demo/run-*.sh` | Scripted demos |
 | `Dockerfile`, `deploy/` | The self-hosting image (dashboard bundled into the jar) and its Compose file |
 | `docs/self-hosting.md` | Running it on your own machine or server |
 | `docs/architecture.md` | Design notes: data model, scan pipeline, finding classification |
@@ -138,7 +139,7 @@ You can also do it by hand: on **Repositories**, select repos, keep *Prepare upg
 **Run now**. Runs are safe to repeat: the stable branch `patchproof/security-upgrades` is force-pushed and the open
 PR is found by head and updated, never duplicated.
 
-Set `PATCHPROOF_RUNNER=local` to build with the Maven on your machine instead of Docker. That is faster, but it
+Set `PATCHPROOF_RUNNER=local` to use the Maven, npm and uv on your machine instead of Docker. That is faster, but it
 runs repository code unsandboxed, so use it only for trusted code.
 
 ## Run the milestone 3 demo (scheduled and continuous triggers)
@@ -207,6 +208,21 @@ In the dashboard, **AI repair** is a switch on each repository in **Repositories
 (Claude, OpenAI, or any OpenAI-compatible server, local ones included) instead of the recording, see
 [AI repair](#ai-repair) below.
 
+## Run the milestone 5 demo (Java, npm and Python in one run)
+
+With the demo backend running:
+
+```bash
+./demo/run-milestone5.sh
+```
+
+One run covers four repositories: `billing-service` (Maven), `web-catalog` (npm) and `rates-api` (uv) open **ready**
+PRs. `invoice-mailer` (requirements.txt) opens a **draft**: Jinja2 3.1 removed `Markup`, so its tests fail. Turn on
+**AI repair** for it and run again to see the recorded repair fix the import.
+
+To see a run survive a restart, stop the backend while it runs (`kill -9` is fine) and start it again. The
+repository it was working on starts over within two minutes, and the others are not repeated.
+
 ## Run the integration test demo (two services together)
 
 With the demo backend running and Docker available:
@@ -244,7 +260,7 @@ demo/run-github-app.sh --reset
 
 The script creates an `acme` account with four repositories and installs the app on three of them. PatchProof
 syncs them and takes the inventories itself: it clones the default branch at the exact commit and resolves the
-Maven tree in the sandbox, with no CI upload. `acme/web-frontend` is npm, so it is marked "Not a Maven build".
+dependencies in the sandbox, with no CI upload. `acme/web-frontend` has no lockfile, so it is marked "Not supported".
 The script then pushes a commit to `acme/billing-service`. The push webhook refreshes that repository at the new
 commit.
 
@@ -491,12 +507,13 @@ How PatchProof uses it:
   - it adds newly selected repositories and disables ones that were removed (history is kept);
   - it marks uninstalled installations;
   - it queues a refresh when a default branch moved without a push webhook.
-- **Inventory.** It clones at the commit and runs `dependency:tree` in the sandbox. The Maven project is found
-  automatically: the root `pom.xml`, or else the shallowest one in a subfolder, such as `backend/` in a monorepo.
-  Inventory, POM edits and the build all run in that folder, and PRs show repository-relative paths. To
+- **Inventory.** It clones at the commit and resolves the dependencies (see [Ecosystems](#ecosystems)). The project is
+  found automatically: the root, or else the shallowest matching subfolder, such as `backend/` in a monorepo.
+  One project per repository is covered; when there are several, Maven comes before npm before Python, and the
+  repository list names the ones left out. Inventory, version edits and the build all run in that folder, and PRs show repository-relative paths. To
   override the folder, use `PUT /api/repositories/{id}/settings` with `{"projectDir":"services/api"}` (`""` =
-  root, `null` = detect). A repository with no Maven project is marked unsupported.
-  **Check again** (`POST /api/repositories/{id}/inventory`) takes the inventory again at the current head. CI uploads (below) keep working and remain an option for builds that need
+  root, `null` = detect). A repository with no supported project is marked so, with what is missing.
+  **Check again** (`POST /api/repositories/{id}/inventory`) takes the inventory again at the current head, also for repositories added by hand. CI uploads (below) keep working and remain an option for builds that need
   private registries.
 - **Local development.** GitHub cannot reach `localhost`. Use a tunnel (for example `cloudflared tunnel --url
   http://localhost:8085`) and set the webhook URL to the tunnel. Missed deliveries are reconciled anyway, by the
@@ -525,6 +542,8 @@ patchproof:
   runner:
     mode: docker                     # or local (trusted code only)
     image: maven:3.9-eclipse-temurin-21
+    npm-image: node:22-bookworm-slim
+    python-image: ghcr.io/astral-sh/uv:python3.13-bookworm-slim   # must contain uv
     cpus: "2"
     memory: 3g
   remediation:
@@ -532,9 +551,28 @@ patchproof:
     build-timeout: 20m
 ```
 
-Repository code runs in a throwaway container. It sees only the working copy and a Maven cache volume, gets no
+Repository code runs in a throwaway container. It sees only the working copy and a download cache volume, gets no
 credentials or host environment, and is limited in CPU, memory and processes. Clone and push happen outside the
 container.
+
+### Ecosystems
+
+| | Found by | Version changes | Default build |
+|---|---|---|---|
+| Maven | `pom.xml` | the declared version, its property, or a managed pin | `mvn -B -ntp verify` |
+| npm | `package.json` with `package-lock.json` (npm 7 or newer), workspaces included | `package.json`; for transitive packages the lockfile alone, or an `overrides` entry for the package that insists on the old version | `npm ci`, then the `build` and `test` scripts |
+| Python, uv | `uv.lock` | `pyproject.toml` and `uv.lock` | `uv sync`, then pytest (or unittest) |
+| Python, Poetry | `poetry.lock` | `pyproject.toml` and `poetry.lock` | `poetry install`, then pytest (or unittest) |
+| Python, requirements | `requirements*.txt`, `requirements/*.txt` | the requirement line, a new pin for a transitive package, or the file compiled from its `.in` | install into a new `.venv`, then pytest (or unittest) |
+
+- **Your own build command** runs after the installation step for npm and Python, so `npm run test:ci`
+  or `pytest tests/unit` need no install of their own. There is no shell, so no quotes or `&&`.
+- **No tests?** The PR then says that only the installation and build were checked.
+- **Upgrades the package manager refuses** become a blocker with its reason. The other upgrades still go ahead.
+- **Unpinned requirements** are resolved to what a fresh installation gets today, and the repository list says so.
+- **Python version.** uv follows `.python-version` and `requires-python`, and downloads that version if needed.
+- **Not supported yet:** Yarn, pnpm, Bun, Pipenv, private registries, hash-pinned requirements without their `.in`
+  file. Integration test containers only start Java services; use "Your CI" for others.
 
 ### AI repair
 
@@ -687,6 +725,16 @@ patchproof:
 Delivery goes through the `email_outbox` table: one row per run and recipient, retried with backoff, with status
 and last error shown in the dashboard. Detection-only runs send nothing.
 
+### Reporting commits from CI (any ecosystem)
+
+Repositories added by hand have no webhook. Let their CI announce each default-branch commit, and PatchProof takes
+the inventory itself:
+
+```bash
+curl -fsS -X POST "$PATCHPROOF_URL/api/ingest/commit" -H "Authorization: Bearer $PATCHPROOF_INGEST_TOKEN" \
+  -H "Content-Type: application/json" -d "{\"repository\":\"owner/name\",\"commitSha\":\"$GITHUB_SHA\"}"
+```
+
 ### CI inventory upload (Maven)
 
 1. Register the repository in the dashboard (**Add repository**) and copy the ingest token (shown once).
@@ -701,7 +749,7 @@ the script invokes explicitly). Uploads for other refs are stored but do not rep
 
 | Method | Path | Auth |
 |---|---|---|
-| POST | `/api/ingest/maven-tree` | `Bearer <ingest token>` |
+| POST | `/api/ingest/maven-tree`, `/api/ingest/commit` | `Bearer <ingest token>` |
 | GET/POST | `/api/repositories` (`cloneUrl`, `buildCommand` optional), `PUT /api/repositories/{id}/settings`, `POST /api/repositories/{id}/ingest-token` | operator |
 | GET | `/api/findings?repositoryId=&status=OPEN\|RESOLVED`, `/api/findings/{id}` | operator |
 | GET/POST | `/api/scans` (`{"repositoryIds":[…],"remediate":true}`), `GET /api/scans/{id}` | operator |
@@ -763,7 +811,11 @@ the script invokes explicitly). Uploads for other refs are stored but do not rep
     - exact commits and handshakes as inputs, answers judged by PatchProof, follows and cancels the exact run;
     - starter workflow and helper script to download;
   - [ ] Kafka and gRPC handshakes, and several upgraded services tested together.
-- [ ] **M5 npm and Python adapters**, mixed-repo runs, resume after restart.
+- [x] **M5 npm and Python adapters**:
+  - [x] npm lockfiles and workspaces; uv, Poetry and requirements files; semver and PEP 440 ordering;
+  - [x] runs over mixed repositories with partial failures;
+  - [x] resume after a restart: short leases renewed while work runs, leftover build containers stopped;
+  - [ ] several projects in one repository, Yarn and pnpm, private registries.
 
 Still open: parent/BOM bumps (instead of managed pins) and
 release-note evidence are not implemented; build-SBOM association is deferred.

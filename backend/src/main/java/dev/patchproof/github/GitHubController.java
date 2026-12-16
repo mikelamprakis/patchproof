@@ -20,11 +20,14 @@ public class GitHubController {
     private final PatchProofProperties props;
     private final JdbcClient jdbc;
     private final ObjectMapper json;
+    private final dev.patchproof.inventory.ManualInventory manualInventory;
     private final InstallationSync sync;
     private final GitHubAppCredentials credentials;
 
     public GitHubController(PatchProofProperties props, JdbcClient jdbc, ObjectMapper json, InstallationSync sync,
-                            GitHubAppCredentials credentials) {
+                            GitHubAppCredentials credentials,
+                            dev.patchproof.inventory.ManualInventory manualInventory) {
+        this.manualInventory = manualInventory;
         this.props = props;
         this.credentials = credentials;
         this.jdbc = jdbc;
@@ -65,13 +68,13 @@ public class GitHubController {
         return out;
     }
 
-    /** Takes the inventory of an app repository again at its current default-branch head. */
+    /** Takes the inventory of a repository again at its current default-branch head. */
     @PostMapping("/api/repositories/{id}/inventory")
     @ResponseStatus(HttpStatus.ACCEPTED)
     public Map<String, Object> refreshInventory(@org.springframework.web.bind.annotation.PathVariable long id) {
-        if (!sync.refreshNow(id)) {
+        if (!sync.refreshNow(id) && !manualInventory.request(id)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
-                    "only repositories connected through the GitHub App can be re-inventoried; others upload from CI");
+                    "this repository is not connected any more");
         }
         return Map.of("queued", true);
     }

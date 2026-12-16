@@ -21,7 +21,12 @@ public final class RemediationModel {
     public record Blocker(String packageName, String version, List<String> advisories, List<String> aliases,
                           String reason, List<Evidence> evidence) {}
 
-    public record Plan(List<Change> changes, List<Blocker> blockers) {}
+    /** files: every changed file, when there are more than the changes name (lockfiles). Null in older records. */
+    public record Plan(List<Change> changes, List<Blocker> blockers, List<String> files) {
+        public Plan(List<Change> changes, List<Blocker> blockers) {
+            this(changes, blockers, List.of());
+        }
+    }
 
     public record Verification(boolean resolved, boolean targetedCleared, List<String> stillPresent,
                                List<String> remainingAdvisories, List<String> introducedFindings, boolean osvComplete,

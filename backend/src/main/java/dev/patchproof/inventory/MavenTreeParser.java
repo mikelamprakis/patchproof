@@ -20,11 +20,6 @@ public class MavenTreeParser {
     public static final String ECOSYSTEM = "Maven";
     private static final int MAX_DEPTH = 64;
 
-    public record ParsedPackage(String name, String version, String scope, String type, String classifier,
-                                boolean optional, boolean direct, int depth, List<String> path) {}
-
-    public record ParsedModule(String coordinates, List<ParsedPackage> packages) {}
-
     public List<ParsedModule> parse(List<JsonNode> moduleTrees) {
         if (moduleTrees == null || moduleTrees.isEmpty()) {
             throw new InvalidInventoryException("modules must contain at least one dependency tree");

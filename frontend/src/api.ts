@@ -47,6 +47,7 @@ export type Repository = {
   cloneUrl: string | null;
   buildCommand: string | null;
   snapshotId: number | null;
+  ecosystem: Ecosystem | null;
   commitSha: string | null;
   ref: string | null;
   importedAt: string | null;
@@ -66,6 +67,8 @@ export type Repository = {
   effectiveProjectDir: string;
   aiRepair: boolean;
 };
+
+export type Ecosystem = "Maven" | "npm" | "PyPI";
 
 export type RepairStatus = {
   available: boolean;
@@ -208,7 +211,7 @@ export type Change = {
   packageName: string;
   fromVersion: string;
   toVersion: string;
-  strategy: "VERSION_LITERAL" | "VERSION_PROPERTY" | "PROPERTY_OVERRIDE" | "MANAGED_PIN";
+  strategy: "VERSION_LITERAL" | "VERSION_PROPERTY" | "PROPERTY_OVERRIDE" | "MANAGED_PIN" | "MANIFEST" | "LOCKFILE" | "OVERRIDE" | "PIN";
   file: string;
   detail: string;
   introducedVia: string[];

@@ -23,7 +23,7 @@ class MavenTreeParserTest {
     void parsesMultiModuleTreeWithPathsScopesAndReactorModulesExcluded() throws Exception {
         var modules = parser.parse(List.of(resource("orders-core.json"), resource("orders-api.json")));
 
-        assertThat(modules).extracting(MavenTreeParser.ParsedModule::coordinates)
+        assertThat(modules).extracting(ParsedModule::coordinates)
                 .containsExactly("demo.orders:orders-core:1.0.0-SNAPSHOT", "demo.orders:orders-api:1.0.0-SNAPSHOT");
 
         var api = modules.get(1).packages();

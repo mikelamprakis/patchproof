@@ -104,7 +104,7 @@ public class MockOsvServer {
     private static boolean matches(JsonNode record, String eco, String name, String version) {
         for (JsonNode a : record.path("affected")) {
             if (a.path("package").path("ecosystem").asString("").equals(eco)
-                    && a.path("package").path("name").asString("").equals(name)
+                    && dev.patchproof.advisory.PackageKey.sameName(eco, a.path("package").path("name").asString(""), name)
                     && OsvRangeEvaluator.affects(a, version)) {
                 return true;
             }

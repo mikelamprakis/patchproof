@@ -7,6 +7,8 @@ import static org.mockito.Mockito.when;
 
 import dev.patchproof.advisory.OsvClient;
 import dev.patchproof.advisory.PackageKey;
+import dev.patchproof.ecosystem.Ecosystems;
+import dev.patchproof.ecosystem.MavenAdapter;
 import dev.patchproof.remediation.RemediationModel.Evidence;
 import dev.patchproof.remediation.RemediationModel.FindingInfo;
 import java.time.Instant;
@@ -21,7 +23,7 @@ class RemediationPlannerTest {
 
     final MavenRegistry registry = mock(MavenRegistry.class);
     final OsvClient osv = mock(OsvClient.class);
-    final RemediationPlanner planner = new RemediationPlanner(registry, osv);
+    final RemediationPlanner planner = new RemediationPlanner(new Ecosystems(List.of(new MavenAdapter(null, null, registry, null))), osv);
 
     static FindingInfo finding(String advisory, String version, String fixed) {
         return new FindingInfo(1, advisory, List.of(), "HIGH", "x", "Maven", PG, version, List.of(fixed),

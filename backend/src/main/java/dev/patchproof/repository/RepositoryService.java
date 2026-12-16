@@ -70,7 +70,7 @@ public class RepositoryService {
                         WHERE id = :id""")
                 .param("ai", aiRepair)
                 .param("clone", validCloneUrl(cloneUrl)).param("build", validBuildCommand(buildCommand))
-                .param("dir", dev.patchproof.inventory.MavenProjectLocator.validDir(projectDir))
+                .param("dir", dev.patchproof.inventory.ProjectLocator.validDir(projectDir))
                 .param("id", id).update();
         if (updated == 0) throw new IllegalArgumentException("unknown repository " + id);
     }

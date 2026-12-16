@@ -6,31 +6,32 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 /**
- * Finds the Maven project inside a repository: the root pom.xml, or else the shallowest pom.xml in a subfolder
- * (monorepos such as backend/ + frontend/). Nested poms below a found project are its modules, not other projects.
+ * Finds the projects of one kind inside a repository: the root, or else the shallowest matching folders (monorepos
+ * such as backend/ + frontend/). Folders below a found project are part of it, not other projects.
  */
-public final class MavenProjectLocator {
+public final class ProjectLocator {
 
     public static final int MAX_DEPTH = 3;
     private static final Pattern DIR = Pattern.compile("[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*");
-    private static final Pattern SKIP = Pattern.compile("(?:^|.*/)(target|node_modules|\\.git|\\.mvn|src)(/.*)?");
+    private static final Pattern SKIP = Pattern.compile("(?:^|.*/)(target|node_modules|\\.git|\\.mvn|src|\\.venv|venv|dist|build|vendor)(/.*)?");
 
-    /** dir is "" for the root, null when no Maven project was found; others lists further top-level projects. */
-    public record Detection(String dir, List<String> others) {}
+    private ProjectLocator() {}
 
-    private MavenProjectLocator() {}
-
-    public static Detection detect(Path repo) throws IOException {
-        if (Files.isRegularFile(repo.resolve("pom.xml"))) return new Detection("", List.of());
+    /** Relative folders, shallowest first; "" is the root. */
+    public static List<String> find(Path repo, Predicate<Path> isProject) throws IOException {
+        if (isProject.test(repo)) return List.of("");
         List<String> dirs;
-        try (Stream<Path> files = Files.walk(repo, MAX_DEPTH + 1)) {
-            dirs = files.filter(p -> p.getFileName().toString().equals("pom.xml") && Files.isRegularFile(p))
-                    .map(p -> repo.relativize(p.getParent()).toString().replace('\\', '/'))
-                    .filter(d -> !d.isEmpty() && !SKIP.matcher(d).matches() && DIR.matcher(d).matches())
+        try (Stream<Path> files = Files.walk(repo, MAX_DEPTH)) {
+            dirs = files.filter(Files::isDirectory)
+                    .filter(p -> !p.equals(repo))
+                    .map(p -> repo.relativize(p).toString().replace('\\', '/'))
+                    .filter(d -> !SKIP.matcher(d).matches() && DIR.matcher(d).matches())
+                    .filter(d -> isProject.test(repo.resolve(d)))
                     .sorted(Comparator.comparingInt((String d) -> d.split("/").length).thenComparing(d -> d))
                     .toList();
         }
@@ -38,8 +39,7 @@ public final class MavenProjectLocator {
         for (String d : dirs) {
             if (projects.stream().noneMatch(p -> d.startsWith(p + "/"))) projects.add(d);
         }
-        if (projects.isEmpty()) return new Detection(null, List.of());
-        return new Detection(projects.getFirst(), List.copyOf(projects.subList(1, projects.size())));
+        return projects;
     }
 
     /** Checks an operator-supplied folder: relative, no "..", plain path characters. "" or null means the root. */

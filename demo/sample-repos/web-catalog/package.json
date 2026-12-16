@@ -1,0 +1,14 @@
+{
+  "name": "web-catalog",
+  "version": "1.0.0",
+  "description": "PatchProof demo: npm project with a vulnerable direct and a vulnerable transitive dependency",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "lodash": "^4.17.20",
+    "mkdirp": "0.5.1"
+  }
+}

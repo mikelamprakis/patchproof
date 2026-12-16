@@ -59,7 +59,18 @@ public final class GitWorkspace {
         run(dir, withAuth(url, "push", "--force", "--quiet", url, "HEAD:refs/heads/" + branch));
     }
 
+    /** The commit a branch of a remote repository points at; empty when it cannot be read. */
+    public static java.util.Optional<String> remoteHead(CommandRunner runner, String url, String branch, String token) {
+        var out = runner.capture(authenticated(token, url, "ls-remote", "--", url, "refs/heads/" + branch), null, Duration.ofSeconds(60), 10_000);
+        String sha = out.out().split("\\s", 2)[0];
+        return out.ok() && sha.matches("[0-9a-f]{40}|[0-9a-f]{64}") ? java.util.Optional.of(sha) : java.util.Optional.empty();
+    }
+
     private List<String> withAuth(String url, String... args) {
+        return authenticated(token, url, args);
+    }
+
+    private static List<String> authenticated(String token, String url, String... args) {
         List<String> cmd = new ArrayList<>(List.of("git", "-c", "credential.helper=", "-c", "core.hooksPath=/dev/null"));
         if (token != null && !token.isBlank() && url.startsWith("https://")) {
             String basic = Base64.getEncoder().encodeToString(("x-access-token:" + token)

@@ -90,6 +90,11 @@
             <version>${commonmark.version}</version>
         </dependency>
         <!-- Maven's own version ordering, used to evaluate OSV ECOSYSTEM ranges for Maven. -->
+        <!-- uv.lock, poetry.lock and pyproject.toml -->
+        <dependency>
+            <groupId>tools.jackson.dataformat</groupId>
+            <artifactId>jackson-dataformat-toml</artifactId>
+        </dependency>
         <dependency>
             <groupId>org.apache.maven</groupId>
             <artifactId>maven-artifact</artifactId>

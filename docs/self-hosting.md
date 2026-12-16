@@ -35,7 +35,7 @@ The setup code changes on every restart and only works while no app is connected
 | `patchproof-server_patchproof-db` | the database: repositories, findings, runs, reports, outbox | yes |
 | `patchproof-server_patchproof-data` | the GitHub App's private key, client secret and webhook secret (owner-only files) | yes, and keep it secret |
 | `patchproof-work` | working copies and build logs | no, it is rebuilt as needed |
-| `patchproof-maven-cache` | the Maven cache shared by builds | no |
+| `patchproof-maven-cache`, `patchproof-npm-cache`, `patchproof-python-cache` | downloads shared by builds | no |
 
 To start over with a new GitHub App, stop PatchProof, remove the `patchproof-server_patchproof-data` volume,
 start it again, and delete the old app on GitHub (Settings → Developer settings → GitHub Apps).

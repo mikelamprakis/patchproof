@@ -51,11 +51,11 @@ public class BuildRepairer {
     private static final int MAX_EDIT_CHARS = 4000;
     private static final int MAX_DIFF_CHARS = 20_000;
     private static final int MAX_PROMPT_FILES = 3;
-    private static final Pattern ERROR_FILE = Pattern.compile("([\\w./-]+\\.(?:java|kt|groovy|scala))(?::\\[?\\d+)?");
+    private static final Pattern ERROR_FILE = Pattern.compile("([\\w./-]+\\.(?:java|kt|groovy|scala|tsx?|jsx?|[cm][jt]s|vue|svelte|py))(?::\\[?\\d+)?");
     private static final Set<String> REPAIRABLE_STAGES = Set.of("compile", "test-compile", "test");
 
     static final String SYSTEM = """
-            You repair a Java build that a dependency upgrade broke. The upgrade itself is correct and stays: \
+            You repair a build that a dependency upgrade broke. The upgrade itself is correct and stays: \
             adapt the code to the new library version with the smallest change that makes the build and tests \
             pass, such as a changed import, a renamed method or a new constructor argument.
 
@@ -76,12 +76,12 @@ public class BuildRepairer {
 
     static final List<RepairModel.ToolSpec> TOOLS = List.of(
             new RepairModel.ToolSpec(READ_FILE,
-                    "Read a text file of the project. path is relative to the Maven project folder, the folder the "
+                    "Read a text file of the project. path is relative to the project folder, the folder the "
                             + "build errors are relative to.",
-                    Map.of("path", Map.of("type", "string", "description", "Relative path, e.g. src/main/java/a/B.java")),
+                    Map.of("path", Map.of("type", "string", "description", "Relative path, e.g. src/main/java/a/B.java or src/app.py")),
                     List.of("path")),
             new RepairModel.ToolSpec(REPLACE,
-                    "Replace one exact occurrence of old_text with new_text in a file under src/. Fails if old_text "
+                    "Replace one exact occurrence of old_text with new_text in a source file. Fails if old_text "
                             + "is missing or occurs more than once.",
                     Map.of("path", Map.of("type", "string", "description", "Relative path of the file to change"),
                             "old_text", Map.of("type", "string", "description", "Exact text to replace, with enough context to be unique"),
@@ -94,7 +94,7 @@ public class BuildRepairer {
     }
 
     public record Context(Path workingCopy, Path project, GitWorkspace git, String baseCommit, Plan plan, Build failed,
-                          Rebuild rebuild, String commitAuthorName, String commitAuthorEmail, Runnable heartbeat) {}
+                          Rebuild rebuild, String commitAuthorName, String commitAuthorEmail, Runnable heartbeat, String ecosystem) {}
 
     /** build: the build to report (the passing rebuild when repaired, the original failure otherwise). */
     public record Result(Repair repair, Build build, String commit) {}
@@ -265,7 +265,7 @@ public class BuildRepairer {
         String oldText = string(call.input(), "old_text");
         String newText = string(call.input(), "new_text");
         String display = RepairPolicy.normalise(path) == null ? String.valueOf(path) : repoPath(c, RepairPolicy.normalise(path));
-        RepairPolicy.Decision d = RepairPolicy.edit(path);
+        RepairPolicy.Decision d = RepairPolicy.edit(path, c.ecosystem());
         if (!d.allowed()) return refuse(call, state, display, d.reason());
         if (oldText == null || oldText.isEmpty() || newText == null) return refuse(call, state, display, "old_text and new_text are required");
         if (oldText.length() > MAX_EDIT_CHARS || newText.length() > MAX_EDIT_CHARS) {

@@ -46,18 +46,18 @@ public class SnapshotService {
      */
     @Transactional
     public ImportResult importMaven(Repo repo, String commitSha, String ref, List<JsonNode> moduleTrees) {
-        return importMaven(repo, commitSha, ref, moduleTrees, "CI_UPLOAD");
+        return importModules(repo, commitSha, ref, MavenTreeParser.ECOSYSTEM, parser.parse(moduleTrees), "CI_UPLOAD");
     }
 
     /** @param source CI_UPLOAD (pushed by the repository's CI) or PATCHPROOF (resolved by PatchProof itself) */
     @Transactional
-    public ImportResult importMaven(Repo repo, String commitSha, String ref, List<JsonNode> moduleTrees, String source) {
+    public ImportResult importModules(Repo repo, String commitSha, String ref, String ecosystem, List<ParsedModule> modules,
+                                      String source) {
         String sha = commitSha == null ? "" : commitSha.trim().toLowerCase();
         if (!COMMIT.matcher(sha).matches()) {
             throw new InvalidInventoryException("commitSha must be a full 40 or 64 character hex commit id");
         }
         String normalizedRef = normalizeRef(ref);
-        List<MavenTreeParser.ParsedModule> modules = parser.parse(moduleTrees);
         String hash = contentHash(modules);
         boolean isDefaultBranch = normalizedRef.equals("refs/heads/" + repo.defaultBranch());
 
@@ -76,7 +76,7 @@ public class SnapshotService {
                             (repository_id, ecosystem, commit_sha, ref, source, content_hash, module_count, package_count)
                         VALUES (:repo, :eco, :sha, :ref, :source, :hash, :modules, :packages)
                         RETURNING id""")
-                .param("source", source).param("repo", repo.id()).param("eco", MavenTreeParser.ECOSYSTEM).param("sha", sha)
+                .param("source", source).param("repo", repo.id()).param("eco", ecosystem).param("sha", sha)
                 .param("ref", normalizedRef).param("hash", hash).param("modules", modules.size())
                 .param("packages", packageCount).query(Long.class).single();
 
@@ -86,7 +86,7 @@ public class SnapshotService {
                     .param("s", snapshotId).param("c", module.coordinates()).query(Long.class).single();
             List<Object[]> rows = new ArrayList<>(module.packages().size());
             for (var p : module.packages()) {
-                rows.add(new Object[] {snapshotId, moduleId, MavenTreeParser.ECOSYSTEM, p.name(), p.version(),
+                rows.add(new Object[] {snapshotId, moduleId, ecosystem, p.name(), p.version(),
                         p.scope(), p.type(), p.classifier(), p.optional(), p.direct(), p.depth(),
                         json.writeValueAsString(p.path())});
             }
@@ -114,7 +114,7 @@ public class SnapshotService {
         return r.startsWith("refs/") ? r : "refs/heads/" + r;
     }
 
-    private static String contentHash(List<MavenTreeParser.ParsedModule> modules) {
+    private static String contentHash(List<ParsedModule> modules) {
         List<String> lines = new ArrayList<>();
         for (var m : modules) {
             lines.add("M " + m.coordinates());

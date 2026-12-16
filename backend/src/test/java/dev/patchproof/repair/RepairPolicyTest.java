@@ -44,4 +44,21 @@ class RepairPolicyTest {
         assertThat(RepairPolicy.read("README.md").allowed()).isTrue();
         assertThat(RepairPolicy.edit("README.md").allowed()).isFalse();   // readable, but not source code
     }
+
+    @Test
+    void scriptsFollowTheSameRulesInTheirOwnLanguage() {
+        assertThat(RepairPolicy.edit("src/app.ts", "npm")).isEqualTo(RepairPolicy.Decision.OK);
+        assertThat(RepairPolicy.edit("mailer/invoice.py", "PyPI")).isEqualTo(RepairPolicy.Decision.OK);
+        assertThat(RepairPolicy.edit("test/app.test.js", "npm").needsReview()).isTrue();
+        assertThat(RepairPolicy.edit("tests/test_invoice.py", "PyPI").needsReview()).isTrue();
+        assertThat(RepairPolicy.edit("src/auth/session.js", "npm").needsReview()).isTrue();
+        for (String path : new String[] {"node_modules/a/index.js", "dist/app.js", "vite.config.ts", "package.json", "scripts/release.js",
+                ".github/actions/a/index.js", "src/app.py"}) {
+            assertThat(RepairPolicy.edit(path, "npm").allowed()).as(path).isFalse();
+        }
+        for (String path : new String[] {"setup.py", ".venv/lib/a.py", "pyproject.toml", "deploy/run.py", "src/app.js"}) {
+            assertThat(RepairPolicy.edit(path, "PyPI").allowed()).as(path).isFalse();
+        }
+        assertThat(RepairPolicy.edit("web/app.js").allowed()).isFalse();   // a Java project: unchanged
+    }
 }

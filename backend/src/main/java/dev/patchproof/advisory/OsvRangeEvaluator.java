@@ -1,17 +1,14 @@
 package dev.patchproof.advisory;
 
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
-import org.apache.maven.artifact.versioning.ComparableVersion;
 import tools.jackson.databind.JsonNode;
 
 /**
  * Evaluates an OSV {@code affected} entry against a package version, following the OSV schema's range
- * algorithm. Versions are ordered with Maven's own {@link ComparableVersion}; npm and PyPI will get their own
- * comparators when those adapters land.
+ * algorithm. Versions are ordered by the rules of the entry's own ecosystem ({@link VersionScheme}).
  */
 public final class OsvRangeEvaluator {
 
@@ -24,7 +21,7 @@ public final class OsvRangeEvaluator {
             if (v.asString().equals(version)) return true;
         }
         for (JsonNode range : affected.path("ranges")) {
-            if (isOrdered(range) && rangeAffects(events(range), version)) return true;
+            if (isOrdered(range) && rangeAffects(events(range, scheme(affected)), version, scheme(affected))) return true;
         }
         return false;
     }
@@ -35,13 +32,13 @@ public final class OsvRangeEvaluator {
      */
     public static List<String> applicableFixes(JsonNode affected, String version) {
         Set<String> fixes = new LinkedHashSet<>();
+        VersionScheme scheme = scheme(affected);
         for (JsonNode range : affected.path("ranges")) {
             if (!isOrdered(range)) continue;
-            List<Event> events = events(range);
-            if (!rangeAffects(events, version)) continue;
-            ComparableVersion v = new ComparableVersion(version);
+            List<Event> events = events(range, scheme);
+            if (!rangeAffects(events, version, scheme)) continue;
             events.stream()
-                    .filter(e -> e.kind().equals("fixed") && new ComparableVersion(e.version()).compareTo(v) > 0)
+                    .filter(e -> e.kind().equals("fixed") && scheme.compare(e.version(), version) > 0)
                     .findFirst()
                     .ifPresent(e -> fixes.add(e.version()));
         }
@@ -64,21 +61,24 @@ public final class OsvRangeEvaluator {
         return type.equals("ECOSYSTEM") || type.equals("SEMVER");
     }
 
-    private static boolean rangeAffects(List<Event> events, String version) {
-        ComparableVersion v = new ComparableVersion(version);
+    private static VersionScheme scheme(JsonNode affected) {
+        return VersionScheme.of(affected.path("package").path("ecosystem").asString(""));
+    }
+
+    private static boolean rangeAffects(List<Event> events, String version, VersionScheme scheme) {
         boolean affected = false;
         for (Event e : events) {
             switch (e.kind()) {
                 case "introduced" -> {
-                    if (e.version().equals("0") || v.compareTo(new ComparableVersion(e.version())) >= 0) {
+                    if (e.version().equals("0") || scheme.compare(version, e.version()) >= 0) {
                         affected = true;
                     }
                 }
                 case "fixed" -> {
-                    if (v.compareTo(new ComparableVersion(e.version())) >= 0) affected = false;
+                    if (scheme.compare(version, e.version()) >= 0) affected = false;
                 }
                 case "last_affected" -> {
-                    if (v.compareTo(new ComparableVersion(e.version())) > 0) affected = false;
+                    if (scheme.compare(version, e.version()) > 0) affected = false;
                 }
                 default -> { }
             }
@@ -86,15 +86,16 @@ public final class OsvRangeEvaluator {
         return affected;
     }
 
-    private static List<Event> events(JsonNode range) {
+    private static List<Event> events(JsonNode range, VersionScheme scheme) {
         List<Event> events = new ArrayList<>();
         for (JsonNode e : range.path("events")) {
             for (String kind : List.of("introduced", "fixed", "last_affected", "limit")) {
                 if (e.has(kind)) events.add(new Event(kind, e.get(kind).asString()));
             }
         }
-        events.sort(Comparator.comparing((Event e) -> e.version().equals("0")
-                ? new ComparableVersion("") : new ComparableVersion(e.version())));
+        // "0" means "from the very first version", whatever the ecosystem.
+        events.sort((a, b) -> a.version().equals("0") || b.version().equals("0")
+                ? Boolean.compare(b.version().equals("0"), a.version().equals("0")) : scheme.compare(a.version(), b.version()));
         return events;
     }
 }

@@ -241,7 +241,7 @@ public class IntegrationTester {
                 .filter(a -> BuiltArtifacts.runnable(source.resolve(a.path()))).toList();
         if (runnable.size() == 1) return runnable.getFirst();
         throw new IllegalStateException(runnable.isEmpty()
-                ? "The build of " + s.name() + " has no jar that \"java -jar\" can start."
+                ? "The build of " + s.name() + " has no jar that \"java -jar\" can start. Containers can only start Java services; use \"Your CI\" for others."
                 : "The build of " + s.name() + " has several runnable jars (" + String.join(", ", runnable.stream().map(Artifact::path).toList())
                 + "). Set which one to use in the setup.");
     }
