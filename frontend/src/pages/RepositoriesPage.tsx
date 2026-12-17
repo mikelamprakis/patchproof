@@ -1,19 +1,31 @@
-import { Fragment, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { Bug, CircleNotch, FolderSimple, GitBranch, GithubLogo, Play, Plus, Wrench, ClockCounterClockwise, Copy } from "@phosphor-icons/react";
-import { api, type RepairStatus, type Repository, type RepositoryProject } from "../api";
+import { ArrowSquareOut, Bug, CircleNotch, FolderSimple, GitBranch, GithubLogo, Play, Plus, Wrench, ClockCounterClockwise, Copy } from "@phosphor-icons/react";
+import { api, type GitHubStatus, type RepairStatus, type Repository, type RepositoryProject } from "../api";
+import { useGitHubReturn } from "../components/useGitHubReturn";
 import { ECOSYSTEM, ErrorAlert, SkeletonRows, StatusBadge, projectFolder, relativeTime, shortSha, useLoad } from "../components/ui";
 
 export function RepositoriesPage() {
   const navigate = useNavigate();
-  const { data: repos, error, refresh } = useLoad(api.repositories, [], (rs) =>
-    rs.some((r) => r.inventoryStatus === "QUEUED" || r.inventoryStatus === "RESOLVING"));
+  const { data: repos, error, refresh } = useLoad(api.repositories, []);
+  // Repositories chosen on GitHub arrive with a sync: keep the list current, and reload it on coming back to the tab.
+  const reading = (repos ?? []).some((r) => r.inventoryStatus === "QUEUED" || r.inventoryStatus === "RESOLVING");
+  useEffect(() => {
+    const update = () => { if (!document.hidden) refresh(); };
+    const timer = window.setInterval(update, reading ? 2000 : 15000);
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, [reading, refresh]);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [starting, setStarting] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [showRegister, setShowRegister] = useState(false);
   const [remediate, setRemediate] = useState(true);
   const { data: repair } = useLoad(api.repairStatus, []);
+  const { data: github } = useLoad(api.githubStatus, []);
 
   const scannable = (repos ?? []).filter((r) => r.enabled && r.snapshotId);
   const removed = (repos ?? []).filter((r) => r.removedAt);
@@ -68,7 +80,7 @@ export function RepositoriesPage() {
       </div>
 
       {actionError && <div style={{ marginBottom: 16 }}><ErrorAlert message={actionError} /></div>}
-      {showRegister && <RegisterRepository onRegistered={refresh} />}
+      {showRegister && <RegisterRepository onRegistered={refresh} github={github} />}
 
       <section className="kpis" aria-label="Summary">
         <Kpi icon={<GitBranch size={16} aria-hidden />} label="Repositories" value={repos?.length} />
@@ -399,7 +411,16 @@ function Kpi({ icon, label, value, loading }: { icon: React.ReactNode; label: st
   );
 }
 
-function RegisterRepository({ onRegistered }: { onRegistered: () => void }) {
+/** Where on GitHub the app is given access to more repositories. */
+function accessUrl(github: GitHubStatus | null): string | null {
+  if (!github?.appConfigured) return null;
+  const active = github.installations.filter((i) => !i.deletedAt && !i.suspendedAt);
+  return active.length === 1 ? active[0].configureUrl : active.length > 1 ? "/github" : github.installUrl;
+}
+
+function RegisterRepository({ onRegistered, github }: { onRegistered: () => void; github: GitHubStatus | null }) {
+  const onGitHub = accessUrl(github);
+  const { state: sync, opened } = useGitHubReturn(onRegistered);
   const [fullName, setFullName] = useState("");
   const [branch, setBranch] = useState("main");
   const [cloneUrl, setCloneUrl] = useState("");
@@ -451,7 +472,34 @@ function RegisterRepository({ onRegistered }: { onRegistered: () => void }) {
             </div>
           </div>
         ) : (
-          <form onSubmit={submit} className="filters">
+          <>
+          {onGitHub && (
+            <div className="stack" style={{ gap: 12 }}>
+              <p>
+                Choose the repositories PatchProof may read on GitHub, public or private, and save. Then
+                come back to this tab: PatchProof checks GitHub and lists them below.
+              </p>
+              <div className="row">
+                <a className="btn btn-primary" href={onGitHub} target="_blank" rel="noopener" onClick={opened}>
+                  <GithubLogo size={18} aria-hidden /> Choose repositories on GitHub <ArrowSquareOut size={16} aria-hidden />
+                  <span className="sr-only">(opens in a new tab)</span>
+                </a>
+                <span className="subtle row" role="status" style={{ gap: 6 }}>
+                  {sync === "checking" && <><CircleNotch className="spin" aria-hidden /> Checking GitHub…</>}
+                  {sync === "done" && "Up to date with GitHub."}
+                  {sync === "slow" && "Still checking. New repositories appear below by themselves."}
+                  {sync === "failed" && "Could not check GitHub now. PatchProof tries again by itself."}
+                </span>
+              </div>
+            </div>
+          )}
+          <details className="perms" open={!onGitHub}>
+          <summary>Add by hand</summary>
+          <p className="subtle" style={{ margin: "4px 0 12px" }}>
+            For repositories whose CI uploads the inventory, or that a configured access token can read. This does not give
+            the GitHub App access.
+          </p>
+          <form onSubmit={submit} className="filters" style={{ alignItems: "flex-start" }}>
             <label className="field" style={{ flex: "1 1 260px" }}>
               Repository
               <input type="text" placeholder="owner/name" value={fullName} required
@@ -464,21 +512,23 @@ function RegisterRepository({ onRegistered }: { onRegistered: () => void }) {
               <span className="field-help">&nbsp;</span>
             </label>
             <label className="field" style={{ flex: "1 1 260px" }}>
-              Clone URL <span className="field-help">(optional)</span>
+              <span>Clone URL <span className="field-help">(optional)</span></span>
               <input type="text" placeholder="https://github.com/owner/name.git" value={cloneUrl}
                 onChange={(e) => setCloneUrl(e.target.value)} aria-describedby="clone-help" />
               <span id="clone-help" className="field-help">Defaults to the GitHub URL. No credentials in the URL.</span>
             </label>
             <label className="field" style={{ flex: "1 1 220px" }}>
-              Build command <span className="field-help">(optional)</span>
+              <span>Build command <span className="field-help">(optional)</span></span>
               <input type="text" placeholder="Chosen by project type" value={buildCommand}
                 onChange={(e) => setBuildCommand(e.target.value)} aria-describedby="build-help" />
               <span id="build-help" className="field-help">For example mvn -B verify, or npm run test:ci. Runs in an isolated container, no shell.</span>
             </label>
-            <button className="btn btn-primary" type="submit" disabled={busy || !fullName.trim()} style={{ marginBottom: 26 }}>
+            <button className="btn btn-primary" type="submit" disabled={busy || !fullName.trim()} style={{ marginTop: 27 }}>
               {busy ? "Adding…" : "Add"}
             </button>
           </form>
+          </details>
+          </>
         )}
         {error && <ErrorAlert message={error} />}
       </div>

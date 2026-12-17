@@ -11,7 +11,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import dev.patchproof.demo.MockOsvServer;
+import dev.patchproof.mock.MockOsvServer;
 import dev.patchproof.jobs.JobWorker;
 import dev.patchproof.repository.RepositoryService;
 import jakarta.mail.Session;
@@ -67,7 +67,7 @@ import tools.jackson.databind.ObjectMapper;
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.DEFINED_PORT)
 @AutoConfigureMockMvc
-@ActiveProfiles("demo")
+@ActiveProfiles("mock")
 @Testcontainers
 class RemediationAcceptanceTest {
 
@@ -77,7 +77,7 @@ class RemediationAcceptanceTest {
 
     static final Path TMP;
     static final Path GIT_ROOT;
-    static final Path SAMPLES = Path.of("../demo/sample-repos").toAbsolutePath().normalize();
+    static final Path SAMPLES = Path.of("src/test/fixtures/sample-repos").toAbsolutePath().normalize();
 
     static {
         try {
@@ -98,7 +98,7 @@ class RemediationAcceptanceTest {
         registry.add("patchproof.osv.base-url", () -> "http://localhost:" + port + "/mock-osv");
         registry.add("patchproof.github.api-url", () -> "http://localhost:" + port + "/mock-github/api");
         registry.add("patchproof.github.web-url", () -> "http://localhost:" + port + "/mock-github");
-        registry.add("patchproof.demo.mock-github.git-root", GIT_ROOT::toString);
+        registry.add("patchproof.mock.github.git-root", GIT_ROOT::toString);
         registry.add("patchproof.work-dir", () -> TMP.resolve("work").toString());
         registry.add("patchproof.runner.mode", () -> "local");
         registry.add("patchproof.jobs.worker-enabled", () -> "false");

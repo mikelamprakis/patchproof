@@ -20,10 +20,9 @@ public record PatchProofProperties(
         @DefaultValue Notifications notifications,
         @DefaultValue Triggers triggers,
         @DefaultValue Repair repair,
-        @DefaultValue Integration integration,
-        @DefaultValue Demo demo) {
+        @DefaultValue Integration integration) {
 
-    /** OSV API client. Point base-url at the demo mock to replay recorded fixtures. */
+    /** OSV API client. */
     public record Osv(
             @DefaultValue("https://api.osv.dev") String baseUrl,
             @DefaultValue("1000") int batchSize,
@@ -77,7 +76,7 @@ public record PatchProofProperties(
             @DefaultValue("ghcr.io/astral-sh/uv:python3.13-bookworm-slim") String pythonImage,
             @DefaultValue("patchproof-python-cache") String pythonCacheVolume) {}
 
-    /** GitHub REST/GraphQL endpoints. The demo points them at the in-app mock. */
+    /** GitHub REST/GraphQL endpoints. Change them for GitHub Enterprise Server. */
     public record GitHub(
             @DefaultValue("https://api.github.com") String apiUrl,
             @DefaultValue("https://github.com") String webUrl,
@@ -134,7 +133,7 @@ public record PatchProofProperties(
      * Bounded AI repair of a build that an upgrade broke. provider: none (off), anthropic (Claude; model defaults
      * to claude-opus-5-5, the key comes from api-key or ANTHROPIC_API_KEY), openai (any OpenAI-compatible server at
      * base-url, default OpenAI; model required; the key comes from api-key, or OPENAI_API_KEY for OpenAI itself),
-     * or recorded (replays demo/repair-fixtures, for the demo and tests).
+     * or recorded (replays the answers in recorded-file, for tests).
      * Repositories opt in individually. The model only proposes edits; PatchProof applies them within the limits
      * below and reruns the original build itself.
      */
@@ -164,17 +163,4 @@ public record PatchProofProperties(
             @DefaultValue("15m") Duration suiteTimeout,
             @DefaultValue("10m") Duration pullTimeout,
             @DefaultValue("10s") Duration ciPollInterval) {}
-
-    public record Demo(@DefaultValue MockOsv mockOsv, @DefaultValue MockGitHub mockGithub) {}
-
-    public record MockOsv(
-            @DefaultValue("false") boolean enabled,
-            @DefaultValue("../demo/osv-fixtures") String fixturesDir,
-            @DefaultValue("day1") String scenario,
-            @DefaultValue("1") int pageSize) {}
-
-    /** Local stand-in for GitHub: bare git repositories on disk plus a minimal pull request API. */
-    public record MockGitHub(
-            @DefaultValue("false") boolean enabled,
-            @DefaultValue("../demo/.local-git") String gitRoot) {}
 }

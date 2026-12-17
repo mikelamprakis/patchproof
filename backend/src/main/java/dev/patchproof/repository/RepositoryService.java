@@ -76,7 +76,7 @@ public class RepositoryService {
     }
 
     /**
-     * Clone URLs are https (credentials are added per command, never stored) or, for the local demo only, a
+     * Clone URLs are https (credentials are added per command, never stored) or, for tests only, a
      * file URL to a bare repository.
      */
     public String validCloneUrl(String url) {

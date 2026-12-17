@@ -9,7 +9,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import dev.patchproof.demo.MockOsvServer;
+import dev.patchproof.mock.MockOsvServer;
 import dev.patchproof.jobs.JobHandler;
 import dev.patchproof.jobs.JobQueue;
 import dev.patchproof.jobs.JobWorker;
@@ -57,7 +57,7 @@ import tools.jackson.databind.ObjectMapper;
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.DEFINED_PORT)
 @AutoConfigureMockMvc
-@ActiveProfiles("demo")
+@ActiveProfiles("mock")
 @Testcontainers
 class MixedRunAcceptanceTest {
 
@@ -67,7 +67,7 @@ class MixedRunAcceptanceTest {
 
     static final Path TMP;
     static final Path GIT_ROOT;
-    static final Path SAMPLES = Path.of("../demo/sample-repos").toAbsolutePath().normalize();
+    static final Path SAMPLES = Path.of("src/test/fixtures/sample-repos").toAbsolutePath().normalize();
 
     static {
         try {
@@ -88,7 +88,7 @@ class MixedRunAcceptanceTest {
         registry.add("patchproof.osv.base-url", () -> "http://localhost:" + port + "/mock-osv");
         registry.add("patchproof.github.api-url", () -> "http://localhost:" + port + "/mock-github/api");
         registry.add("patchproof.github.web-url", () -> "http://localhost:" + port + "/mock-github");
-        registry.add("patchproof.demo.mock-github.git-root", GIT_ROOT::toString);
+        registry.add("patchproof.mock.github.git-root", GIT_ROOT::toString);
         registry.add("patchproof.work-dir", () -> TMP.resolve("work").toString());
         registry.add("patchproof.runner.mode", () -> "local");
         registry.add("patchproof.jobs.worker-enabled", () -> "false");
@@ -97,7 +97,7 @@ class MixedRunAcceptanceTest {
         registry.add("patchproof.jobs.retry-base-delay", () -> "0s");
         registry.add("patchproof.triggers.enabled", () -> "false");
         registry.add("patchproof.repair.provider", () -> "recorded");
-        registry.add("patchproof.repair.recorded-file", () -> "../demo/repair-fixtures/recorded.json");
+        registry.add("patchproof.repair.recorded-file", () -> "src/test/fixtures/repair/recorded.json");
     }
 
     @MockitoBean JavaMailSender mail;

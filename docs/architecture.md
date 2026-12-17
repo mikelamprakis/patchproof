@@ -19,7 +19,6 @@
 | `exec` | Command runner (clean env, timeouts, logs) and build runner (Docker sandbox or local) |
 | `report` | Run and failure reports (Markdown → sanitised HTML), `RUN_REPORT` job, email outbox and `EMAIL_DELIVERY` job |
 | `web` | Read models and operator endpoints for the dashboard |
-| `demo` | Mock OSV and mock GitHub (REST, GraphQL draft toggles, statuses, HTML PR pages over bare repos), demo profile only |
 
 ## Data model
 
@@ -256,7 +255,7 @@ failed → git checkout -- . (edits discarded) → FAILED, the PR holds the upgr
   message fields are sent back. A `refusal` or `content_filter` maps to a refusal. Errors are reported without
   the provider's text for 401/403, and with key-like strings redacted otherwise. `OPENAI_API_KEY` is used only
   when the base URL is `api.openai.com`.
-- **Recorded.** `RecordedRepairModel` replays `demo/repair-fixtures/recorded.json` for the demo and tests.
+- **Recorded.** `RecordedRepairModel` replays recorded answers, for tests only.
 
 ## Integration tests (milestone 4)
 
@@ -302,13 +301,13 @@ FAILED →  the same test without the upgrade → "the upgrade causes this" or "
   operator, and anyone else is refused before a session is created. The OAuth flow uses state and PKCE (Spring
   Security).
 - Ingest tokens are random 256-bit values; only hashes are stored. The ingest path has its own auth and no CSRF.
-- Operator API: session + SPA CSRF. Demo endpoints exist only when `patchproof.demo.mock-osv.enabled=true`.
+- Operator API: session + SPA CSRF.
 - OSV content is stored and displayed as data; the dashboard renders it as text, never HTML. Reports are
   rendered with CommonMark with raw HTML escaped and unsafe URL schemes removed. PR bodies escape advisory text.
 - Repository code (resolution, builds, tests) runs in a throwaway container: no credentials, no host env,
   CPU, memory and process limits, `no-new-privileges`. Git runs on the host with hooks disabled
   (`core.hooksPath=/dev/null`), no credential helper, and the token passed per command as a header.
 - Build commands are split on whitespace and run without a shell. Clone URLs must be https (no credentials) or,
-  in the demo only, `file:///`. The log endpoint only serves files inside the work directory.
+  in tests only, `file:///`. The log endpoint only serves files inside the work directory.
 - Build logs are untrusted input: they are stored and displayed as text, and only a filtered excerpt reaches
   PRs and reports. None of it goes into email.

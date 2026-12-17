@@ -12,7 +12,7 @@ import tools.jackson.databind.JsonNode;
 
 /**
  * Minimal GitHub client for remediation PRs: REST for pull requests and commit statuses, GraphQL for draft state
- * (REST cannot change it). Works against api.github.com or the local mock used by the demo.
+ * (REST cannot change it). Works against api.github.com or the mock used by the tests.
  */
 @Component
 public class GitHubClient {

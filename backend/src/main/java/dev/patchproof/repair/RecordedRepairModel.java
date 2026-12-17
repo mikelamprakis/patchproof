@@ -10,7 +10,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * Replays recorded model answers so the demo and the tests run offline, with no API key. The fixture holds
+ * Replays recorded model answers so the tests run offline, with no API key. The fixture holds
  * scenarios; the first whose {@code whenPromptContains} occurs in the prompt answers, turn by turn, with the
  * recorded attempt for that attempt number. A prompt no scenario matches gets "no edits".
  *

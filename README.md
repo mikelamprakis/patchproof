@@ -59,7 +59,7 @@ See the [Roadmap](#roadmap) and `CLAUDE.md` for the full product brief.
 Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privately as
 described in [SECURITY.md](SECURITY.md). Licensed under the [Apache License 2.0](LICENSE).
 
-The rest of this README is for developing PatchProof and running its local demos.
+The rest of this README covers running PatchProof from source, using it and configuring it.
 
 ## Layout
 
@@ -67,265 +67,48 @@ The rest of this README is for developing PatchProof and running its local demos
 |---|---|
 | `backend/` | Java 21 / Spring Boot 4 modular monolith, PostgreSQL + Flyway, durable DB-backed jobs |
 | `frontend/` | React + Vite + TypeScript operator dashboard |
-| `demo/sample-repos/` | Maven samples: `orders-service` (multi-module; the SnakeYAML 2.0 upgrade breaks compilation), `billing-service` (clean upgrade), `legacy-service` (no fix exists), `shop-orders` and `shop-pricing` (two services that talk to each other). npm: `web-catalog`. Python: `rates-api` (uv) and `invoice-mailer` (requirements; the Jinja2 3.1 upgrade breaks its tests) |
-| `demo/osv-fixtures/{day1,day2}/` | Real OSV records, recorded from api.osv.dev, replayed by the demo |
-| `demo/ci/` | CI upload script and a GitHub Actions workflow example |
-| `demo/run-*.sh` | Scripted demos |
+| `backend/src/test/` | Tests, with their own stand-ins for GitHub and OSV, recorded advisories and sample projects |
+| `ci/` | CI upload script and a GitHub Actions workflow example |
+| `start.sh` | Starts everything from source |
 | `Dockerfile`, `deploy/` | The self-hosting image (dashboard bundled into the jar) and its Compose file |
 | `docs/self-hosting.md` | Running it on your own machine or server |
 | `docs/architecture.md` | Design notes: data model, scan pipeline, finding classification |
 
-## Run the demo
+## Run it from source
 
-Requires Docker, JDK 21+, Maven 3.9+, Node 20+, python3.
-
-```bash
-docker compose up -d db                                            # PostgreSQL on localhost:5434
-(cd backend && mvn spring-boot:run -Dspring-boot.run.profiles=demo) # API on :8085
-(cd frontend && npm install && npm run dev)                         # dashboard on :5173
-./demo/run-milestone1.sh
-```
-
-The demo profile serves recorded OSV records from the app itself (`/mock-osv`, real OSV wire format, page size 1
-so pagination is exercised) and creates the operator **operator / patchproof**.
-
-What the script does:
-
-1. Signs in, selects the **day1** advisory fixtures (Text4Shell in commons-text, CVE-2022-38752 in SnakeYAML).
-2. Registers `demo/orders-service` and receives its CI ingest token.
-3. Runs `demo/ci/upload-maven-tree.sh` on the sample, exactly as CI would: `mvn dependency:tree -DoutputType=json`
-   per module, bundled and POSTed to `/api/ingest/maven-tree` for one commit.
-4. **Scan 1** baselines the repo: 2 findings, origin `ONBOARDING`.
-5. Switches to **day2**, where CVE-2022-1471 (SnakeYAML) also exists. The commit is unchanged.
-6. **Scan 2** produces exactly one new finding, `GHSA-mjmj-j48q-9wg2`, origin `NEW_ADVISORY`, with the path
-   `orders-api → jackson-dataformat-yaml:2.13.4 → snakeyaml:1.31`, fixed version 2.0, and its osv.dev link.
-
-Then open http://localhost:5173. Other demo controls (operator session required):
+Requires Docker, JDK 21+, Maven 3.9+ and Node 22+.
 
 ```bash
-POST /api/demo/osv/scenario {"scenario":"day1"|"day2"}   # switch recorded advisories
-POST /api/demo/osv/outage   {"enabled":true}              # OSV returns 503: scans end INCOMPLETE, findings are kept
+./start.sh
 ```
 
-Reset everything with `docker compose down -v`.
+It starts PostgreSQL, the backend (:8085) and the dashboard (http://localhost:5173), working on your real GitHub
+repositories and live OSV data. Ctrl-C stops the backend and the dashboard. Emails go to a local mailbox at
+http://localhost:8025 unless you configure a mail server.
 
-## Run the milestone 2 demo (manual remediation, fully local)
+- **First time:** open http://localhost:5173/setup and enter the setup code `start.sh` prints. See
+  [one-click setup](#github-app-one-click-setup-recommended).
+- **You already have a GitHub App, or want other settings:** copy `backend/application-live.example.yml` to
+  `backend/config/application-live.yml` (git-ignored) and fill it in. It is read on every start.
 
-```bash
-docker compose up -d db mailpit                                    # PostgreSQL + Mailpit (SMTP 1025, UI 8025)
-docker pull maven:3.9-eclipse-temurin-21                           # build container (once)
-(cd backend && mvn spring-boot:run -Dspring-boot.run.profiles=demo)
-(cd frontend && npm run dev)
-./demo/run-milestone2.sh --reset
-```
+## Use it
 
-The script turns each sample into one real commit in a local bare repository (`demo/.local-git/demo/*.git`,
-git-ignored), uploads its resolved tree for that exact commit, then starts **Run now** with *Prepare upgrade PRs*
-on the day-2 advisories. About a minute later:
+- **GitHub** page: what the app is connected to. **Choose repositories** opens the app's settings on GitHub.
+- **Repositories**: select some and press **Run now**. With *Prepare upgrade PRs* ticked, **this opens real pull
+  requests**; without it, the run only looks for vulnerabilities. Runs are safe to repeat: the branch
+  `patchproof/security-upgrades` is updated, and so is its open PR, never duplicated.
+- **Scan runs**: checks, changes, blockers, build errors, artifact digests, PR and log links, **Retry**, both
+  reports and email delivery for each run.
+- **Automation**: runs that start on their own.
+  - *Scheduled:* every day, weekdays, weekly, or a cron expression, in a chosen timezone.
+  - *Continuous:* polls advisories every N minutes (at least 5). A new default-branch inventory brings its next
+    check forward to within a minute. It stays quiet when there is nothing new, and prepares PRs only for
+    repositories with new work.
+  - Both take a repository group, **Prepare upgrade PRs**, and recipients (empty means the configured ones). A
+    trigger never overlaps its own previous run, and one that was due while PatchProof was down fires once.
 
-| Repository | Outcome | Why |
-|---|---|---|
-| `demo/billing-service` | **ready PR** | commons-text 1.9 → 1.10.0 by editing the `commons-text.version` property; advisories cleared, build and tests pass, `patchproof/verify` = success |
-| `demo/orders-service` | **draft PR** | commons-text 1.10.0 in the parent's dependencyManagement, plus a managed pin for the *transitive* snakeyaml 2.0 (via jackson-dataformat-yaml). `RoutingRules.java` uses the SnakeYAML 1.x constructor, so compilation fails: build failure at `compile`, `patchproof/verify` = failure, listed in the failure report |
-| `demo/legacy-service` | **blocked, no PR** | jackson-mapper-asl 1.9.13 has two advisories and no fixed release |
-
-Where to look:
-
-- Dashboard: **Scan runs → Run #N**: per-repo checks, changes, blockers, build errors, artifact digests, PR and
-  log links, **Retry** for failed attempts, both reports, email delivery status.
-- Mock GitHub: http://localhost:8085/mock-github: PRs with draft state, the commit status and the real git diff.
-- Mailpit: http://localhost:8025: one summary per operator, with links only and no logs.
-
-You can also do it by hand: on **Repositories**, select repos, keep *Prepare upgrade PRs* ticked and press
-**Run now**. Runs are safe to repeat: the stable branch `patchproof/security-upgrades` is force-pushed and the open
-PR is found by head and updated, never duplicated.
-
-Set `PATCHPROOF_RUNNER=local` to use the Maven, npm and uv on your machine instead of Docker. That is faster, but it
-runs repository code unsandboxed, so use it only for trusted code.
-
-## Run the milestone 3 demo (scheduled and continuous triggers)
-
-With the demo backend running (`docker compose up -d db mailpit`, then
-`(cd backend && mvn spring-boot:run -Dspring-boot.run.profiles=demo)`):
-
-```bash
-./demo/run-milestone3.sh
-```
-
-It registers `demo/orders-m3`, creates a continuous trigger and a scheduled trigger for it (both detection
-only), and starts them with **Run now**, which fires a trigger exactly as the scheduler does when it is due:
-
-1. **Unchanged commit, nothing new.** The first continuous check reports what it finds. The next one stays quiet:
-   no report, no email, and the run says why.
-2. **A new advisory on an unchanged commit.** The fixtures switch to day 2. The next continuous check finds the
-   new SnakeYAML advisory and emails its own recipient, `oncall@patchproof.local`.
-3. **Deduplication across triggers.** The scheduled run finds nothing new. Each advisory is still one finding,
-   and the scheduled report goes to the default operators.
-4. **Advisory API failure.** OSV goes down. Both runs end INCOMPLETE and every finding is kept. The continuous
-   check stays quiet; the scheduled run's email links a failure report.
-
-The emails are in Mailpit (http://localhost:8025). In the dashboard, **Automation** creates, edits, pauses and
-runs triggers:
-
-- **Scheduled:** every day, weekdays, weekly, or a cron expression, in a chosen timezone.
-- **Continuous:** polls advisories every N minutes (at least 5). A new default-branch inventory brings its next
-  check forward to within a minute, whether it comes from a push webhook, the periodic GitHub sync or a CI
-  upload.
-- **Both:** a repository group (all enabled repositories or a chosen list), **Prepare upgrade PRs**, and email
-  recipients (empty means the configured operators).
-
-How the modes differ:
-
-- A continuous run with remediation prepares PRs only for repositories with new work: a new or reopened finding,
-  or a newly announced fix.
-- A trigger never overlaps its own previous run.
-- A trigger that was due while PatchProof was down fires once on restart, not once per missed slot.
-
-## Run the milestone 4 demo (AI repair of a broken build)
-
-With the demo backend running (it uses recorded model answers, so no API key is needed):
-
-```bash
-./demo/run-milestone4.sh
-```
-
-It registers `demo/orders-repair`, a copy of the orders-service sample, and turns **AI repair** on for it. The
-SnakeYAML 2.0 upgrade breaks compilation: `Constructor(Class)` was removed. Milestone 2 stops at a draft PR here.
-With repair on, the run continues:
-
-1. The model gets the build errors, the upgrade diff, the advisory evidence and the failing file. It answers only
-   through two tools: `read_file` and `replace_in_file`.
-2. PatchProof checks each edit against its rules, applies it, and reruns the original build and tests itself.
-3. The build passes, so the repair is committed on top of the upgrade commit, and the PR opens ready for review.
-
-The PR, the run page and the reports show:
-
-- the diff;
-- each attempt, with the model's explanation, its edits and the rebuild result;
-- the original build errors;
-- the artifact digests of the repaired build.
-
-In the dashboard, **AI repair** is a switch on each repository in **Repositories**. To use a real model
-(Claude, OpenAI, or any OpenAI-compatible server, local ones included) instead of the recording, see
-[AI repair](#ai-repair) below.
-
-## Run the milestone 5 demo (Java, npm and Python in one run)
-
-With the demo backend running:
-
-```bash
-./demo/run-milestone5.sh
-```
-
-One run covers four repositories: `billing-service` (Maven), `web-catalog` (npm) and `rates-api` (uv) open **ready**
-PRs. `invoice-mailer` (requirements.txt) opens a **draft**: Jinja2 3.1 removed `Markup`, so its tests fail. Turn on
-**AI repair** for it and run again to see the recorded repair fix the import.
-
-To see a run survive a restart, stop the backend while it runs (`kill -9` is fine) and start it again. The
-repository it was working on starts over within two minutes, and the others are not repeated.
-
-## Run the monorepo demo (several projects in one repository)
-
-With the demo backend running:
-
-```bash
-./demo/run-monorepo.sh
-```
-
-`demo/storefront` holds `backend/` (Maven), `frontend/` (npm), `mailer/` (Python) and `examples/rates/` (Python, off by
-default because it looks like a sample). All upgrades go into one pull request. It stays a **draft**, because the
-mailer's tests fail. On **Repositories**, open **3 of 4 projects**, switch `mailer/` off and run again: the same pull
-request becomes **ready**. Turning on **AI repair** instead also gets it there.
-
-## Run the integration test demo (two services together)
-
-With the demo backend running and Docker available:
-
-```bash
-./demo/run-integration-tests.sh
-```
-
-`shop-orders` asks `shop-pricing` for prices. Both use commons-text 1.9 (CVE-2022-42889), and upgrading it passes
-the unit tests of both. The script creates a test setup with one handshake (`POST /orders`, which makes orders call
-pricing), tests the current versions, then upgrades both:
-
-- `shop-pricing` opens a **ready** PR: the upgraded jar still answers the current orders service.
-- `shop-orders` opens a **draft** PR: commons-text 1.10 turned off the URL lookup it reads prices with. The
-  handshake gets a 502 instead of a 201, the commit status fails, and the failure report and email say why.
-
-Add `--ci` to run the same test as a GitHub Actions workflow. The script creates `demo/shop-e2e` from the starter
-workflow, and the mock GitHub runs it on your machine (this needs `java`, `mvn` and `python3`).
-
-See [Integration tests](#integration-tests) to set up your own.
-
-## Run the GitHub App demo (fully local)
-
-The mock GitHub also plays the GitHub App: it verifies the app's JWT, issues repository-scoped installation
-tokens, shows an install page where you pick repositories, sends HMAC-signed webhooks and serves the OAuth pages
-behind "Sign in with GitHub". The demo app's private key is generated on first start in
-`.work/demo-github-app.pem` (git-ignored).
-
-```bash
-docker compose up -d db mailpit
-(cd backend && mvn spring-boot:run -Dspring-boot.run.profiles=demo)
-(cd frontend && npm run dev)
-demo/run-github-app.sh --reset
-```
-
-The script creates an `acme` account with four repositories and installs the app on three of them. PatchProof
-syncs them and takes the inventories itself: it clones the default branch at the exact commit and resolves the
-dependencies in the sandbox, with no CI upload. `acme/web-frontend` has no lockfile, so it is marked "Not supported".
-The script then pushes a commit to `acme/billing-service`. The push webhook refreshes that repository at the new
-commit.
-
-### Try the one-click setup (even when you are already connected)
-
-`demo/run-setup.sh` starts a second, throwaway PatchProof that is not connected to GitHub, on its own ports
-(backend 8086, dashboard 5174). Your normal PatchProof, its database and `~/.patchproof` are not touched.
-
-```bash
-docker compose up -d db mailpit
-demo/run-setup.sh --reset          # mock GitHub: fake acme/billing-service only, nothing reaches github.com
-demo/run-setup.sh --real --reset   # real github.com: creates a real private app and lists your real repositories
-```
-
-The script prints the URL and the setup code; Ctrl-C stops both servers. Open the URL in a **private window**:
-both PatchProofs run on `localhost` and would otherwise share the sign-in cookie. Then follow the printed steps:
-
-1. Paste the code and create the app.
-2. Sign in with GitHub. The first account to sign in becomes the operator.
-3. Install the app on your repositories.
-
-| | mock (default) | `--real` |
-|---|---|---|
-| GitHub | the mock inside PatchProof | github.com (sign in to it in the private window) |
-| Repositories | `acme/billing-service` | yours, the ones you pick at install |
-| Database / credentials | `patchproof_setup` / `.work/setup-demo` | `patchproof_setup_real` / `.work/setup-real` |
-| Afterwards | nothing to undo | delete the test app on GitHub (`--clean` prints the link) |
-
-In `--real` mode, leave webhooks off (GitHub cannot reach `localhost`). Avoid **Run now** with remediation unless
-you want real pull requests. Other options:
-
-- `--reset`: start over with a new app and code.
-- `--stop`: stop servers left running.
-- `--clean`: remove what the script created for that mode. It never stops a run of the other mode.
-- `BACKEND_PORT=… UI_PORT=…`: use other ports.
-
-To connect a real GitHub App instead, use the one-click setup below, or copy `backend/application-live.example.yml` to
-`backend/config/application-live.yml` (git-ignored), fill it in, and start with
-`-Dspring-boot.run.profiles=live`. It uses its own database, `patchproof_live`
-(`docker compose exec db psql -U patchproof -c "CREATE DATABASE patchproof_live"`).
-
-Then, in the demo dashboard (http://localhost:5173):
-
-- Sign out, then **Sign in with GitHub**. On the mock's authorize page, `demo-operator` is allowed in and any
-  other login is refused (`patchproof.security.github-logins`).
-- **GitHub** page: the setup checklist, the installation, and the webhook deliveries.
-  **Choose repositories** opens the mock's installation settings. Tick `acme/legacy-service` and save: an
-  `installation_repositories` webhook arrives and the repository is synced and inventoried. Unticking a
-  repository disables it but keeps its history. **Uninstall** disables all of the installation's repositories.
-- **Repositories → Run now** on an `acme/…` repository opens the PR with an installation token limited to that
-  repository.
+A run survives a restart: the repository it was working on starts over within two minutes, and finished ones are
+not repeated.
 
 ## Tests
 
@@ -333,8 +116,8 @@ Then, in the demo dashboard (http://localhost:5173):
 cd backend && mvn test     # needs Docker (Testcontainers PostgreSQL)
 ```
 
-`RepairAcceptanceTest` is the milestone 4 repair test. It covers the same orders-service upgrade with AI repair
-on and the recorded model, and runs the real Maven build. It asserts:
+`RepairAcceptanceTest` is the milestone 4 repair test. The SnakeYAML 2.0 upgrade breaks the orders-service sample,
+and a recorded model answer repairs it. It runs the real Maven build. It asserts:
 
 - the two applied edits, and the passing rebuild with artifact digests;
 - the repair commit on top of the upgrade commit, as the PR head with a success status;
@@ -354,13 +137,13 @@ on and the recorded model, and runs the real Maven build. It asserts:
 `CiTesterTest` covers what a workflow can hand back: wrong answers, wrong commits, nothing at all, or no end.
 
 `IntegrationAcceptanceTest` runs the two shop services in real containers (skipped without Docker), and then again
-through the starter workflow. It asserts the
-ready and draft outcomes above, that the tested jars have the digests of the verified builds, the commit statuses,
+through the starter workflow. It asserts one
+ready and one draft outcome, that the tested jars have the digests of the verified builds, the commit statuses,
 the failure report and email, warning-only setups, and that no containers or networks are left behind.
 
 `RemediationAcceptanceTest` is the milestone 2 acceptance test. It uses real bare git repos, the mock GitHub over
 HTTP, the local Maven runner and a mocked mail sender, so it needs `mvn` on PATH and Maven Central access, and is
-skipped without `mvn`. It asserts the ready PR, draft PR (compile failure) and blocker above, the commit statuses
+skipped without `mvn`. It asserts a ready PR, a draft PR (compile failure) and a blocker (no fix exists), the commit statuses
 on the exact candidate SHAs, both reports, two sent emails without log content, and that a second run updates
 the same PRs. Unit tests cover the text-preserving POM editor (property, managed and transitive pins) and Maven log
 analysis.
@@ -390,15 +173,7 @@ resolved plus `INTRODUCED_BY_CHANGE` findings. Unit tests cover the Maven tree p
 
 ### OSV (live)
 
-The default profile uses `https://api.osv.dev` (no key needed). Override with `PATCHPROOF_OSV_URL`.
-To try live data with the demo operator:
-
-```bash
-cd backend && mvn spring-boot:run -Dspring-boot.run.profiles=demo \
-  -Dspring-boot.run.arguments=--patchproof.osv.base-url=https://api.osv.dev
-```
-
-Verified on 2026-12-07: the sample repo matches 20 live advisories, and a rescan creates none.
+PatchProof uses `https://api.osv.dev` (no key needed). Override with `PATCHPROOF_OSV_URL`.
 
 ### Database
 
@@ -458,6 +233,9 @@ There are no forms to fill in on GitHub and no key file to download.
    Anyone else needs `patchproof.security.github-logins`.
 5. **Choose repositories on GitHub.** GitHub brings you back to the GitHub page, and PatchProof syncs the
    selected repositories straight away.
+
+To show the PatchProof logo on GitHub instead of a generated picture, use the last step of the setup page: download
+the logo and upload it under *Display information* in the app's GitHub settings. GitHub has no API for it.
 
 The app is private, with the four permissions listed below. The setup works only while no app is configured.
 To start over, delete `<data-dir>/github-app/` and the app in GitHub's settings. An app in the configuration
@@ -543,7 +321,7 @@ patchproof:
 Clone URLs default to `https://github.com/<owner>/<name>.git`. Set a per-repository clone URL and build command
 when registering, or with `PUT /api/repositories/{id}/settings`. The token is passed to git per command as an
 HTTP header and never written to the working copy. `file://` clone URLs work only with
-`patchproof.github.allow-file-clone-urls=true` (demo).
+`patchproof.github.allow-file-clone-urls=true` (tests).
 
 ### Builds
 
@@ -614,7 +392,7 @@ When an upgrade breaks compilation or tests, PatchProof can ask a model for a sm
 ```yaml
 patchproof:
   repair:
-    provider: anthropic          # none (default), anthropic, openai, or recorded (demo/tests)
+    provider: anthropic          # none (default), anthropic or openai
     model: claude-opus-5-5       # the default for anthropic; required for openai
     effort: high                 # anthropic only: low, medium, high, xhigh, max
     api-key: ${ANTHROPIC_API_KEY:}   # empty: the SDK reads ANTHROPIC_API_KEY or an `ant auth login` profile
@@ -767,8 +545,8 @@ curl -fsS -X POST "$PATCHPROOF_URL/api/ingest/commit" -H "Authorization: Bearer 
 
 1. Register the repository in the dashboard (**Add repository**) and copy the ingest token (shown once).
 2. Store it as the repo secret `PATCHPROOF_INGEST_TOKEN` and set the variable `PATCHPROOF_URL`.
-3. Commit `demo/ci/upload-maven-tree.sh` as `.patchproof/upload-maven-tree.sh` and
-   `demo/ci/github-actions-patchproof.yml` as `.github/workflows/patchproof.yml`.
+3. Commit `ci/upload-maven-tree.sh` as `.patchproof/upload-maven-tree.sh` and
+   `ci/github-actions-patchproof.yml` as `.github/workflows/patchproof.yml`.
 
 Every default-branch push uploads the resolved tree of all modules (needs maven-dependency-plugin 3.7.0+, which
 the script invokes explicitly). Uploads for other refs are stored but do not replace the current inventory.
@@ -804,10 +582,10 @@ projects, upload each one and set `PATCHPROOF_PROJECT_DIR` to its folder.
       edits (literal, property, inherited-property override, managed pin for transitive dependencies),
       re-resolve + OSV re-check, containerised build with failing-stage extraction and artifact digests, ready or
       draft PR with commit status on the candidate SHA, blockers, run and failure reports, email outbox, retry,
-      dashboard, mock GitHub.
+      dashboard.
 - [x] **GitHub App**: app JWT and repository-scoped installation tokens, signed webhooks with delivery dedupe,
       installation and repository sync with reconciliation, automatic sandboxed inventory on default-branch
-      pushes, Sign in with GitHub, dashboard GitHub page, mock app for demo and tests.
+      pushes, Sign in with GitHub, dashboard GitHub page.
 - [x] **Live GitHub run** against a real repository and app (Maven project in a subfolder, verified PR).
 - [ ] **Self-hosting track** (alongside the milestones):
   - [x] one-click GitHub App setup (manifest flow, setup code, owner-only credential storage, claim on first sign-in);
@@ -855,4 +633,4 @@ release-note evidence are not implemented; build-SBOM association is deferred.
 ## License
 
 Copyright 2026 Mike Lamprakis and the PatchProof contributors. Licensed under the
-[Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) for the OSV fixture data in `demo/`.
+[Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) for the OSV records the tests use.

@@ -1,6 +1,10 @@
 spring:
   application:
     name: patchproof
+  profiles:
+    # Your own settings: backend/config/application-live.yml (git-ignored). Without that file PatchProof starts
+    # unconnected and offers the one-click GitHub App setup at /setup.
+    default: live
   datasource:
     url: ${PATCHPROOF_DB_URL:jdbc:postgresql://localhost:5434/patchproof}
     username: ${PATCHPROOF_DB_USER:patchproof}

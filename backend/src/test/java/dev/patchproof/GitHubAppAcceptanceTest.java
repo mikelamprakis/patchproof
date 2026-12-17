@@ -3,7 +3,7 @@ package dev.patchproof;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import dev.patchproof.demo.MockOsvServer;
+import dev.patchproof.mock.MockOsvServer;
 import dev.patchproof.github.WebhookSignature;
 import dev.patchproof.jobs.JobWorker;
 import dev.patchproof.scm.GitHubTokenProvider;
@@ -55,7 +55,7 @@ import tools.jackson.databind.node.ObjectNode;
  * <p>Needs `mvn` on PATH and Maven Central access; skipped otherwise.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.DEFINED_PORT)
-@ActiveProfiles("demo")
+@ActiveProfiles("mock")
 @Testcontainers
 class GitHubAppAcceptanceTest {
 
@@ -66,7 +66,7 @@ class GitHubAppAcceptanceTest {
     static final Path TMP;
     static final Path GIT_ROOT;
     static final int PORT;
-    static final Path SAMPLES = Path.of("../demo/sample-repos").toAbsolutePath().normalize();
+    static final Path SAMPLES = Path.of("src/test/fixtures/sample-repos").toAbsolutePath().normalize();
 
     static {
         try {
@@ -90,7 +90,8 @@ class GitHubAppAcceptanceTest {
         registry.add("patchproof.github.web-url", () -> base + "/mock-github");
         registry.add("patchproof.github.token", () -> "");           // only installation tokens in this test
         registry.add("patchproof.github.app.private-key-path", () -> TMP.resolve("app.pem").toString());
-        registry.add("patchproof.demo.mock-github.git-root", GIT_ROOT::toString);
+        registry.add("patchproof.github.token", () -> "");   // the app is the only credential
+        registry.add("patchproof.mock.github.git-root", GIT_ROOT::toString);
         registry.add("patchproof.work-dir", () -> TMP.resolve("work").toString());
         registry.add("patchproof.data-dir", () -> TMP.resolve("data").toString());
         registry.add("patchproof.runner.mode", () -> "local");
@@ -170,6 +171,16 @@ class GitHubAppAcceptanceTest {
         drain();
         assertThat(currentSnapshot("acme/billing-service")).isEqualTo(head2 + "/PATCHPROOF");
 
+        // A repository added by hand that the app was not given: the answer says what to do. Selecting it on GitHub
+        // (step 4) connects that same entry.
+        signIn("demo-operator");
+        assertThat(post("/api/repositories", "{\"fullName\":\"acme/legacy-service\",\"defaultBranch\":\"main\",\"cloneUrl\":"
+                + "\"https://github.com/acme/legacy-service.git\"}").statusCode()).isLessThan(300);
+        String manualId = repo("acme/legacy-service", "id");
+        HttpResponse<String> noAccess = post("/api/repositories/" + manualId + "/inventory");
+        assertThat(noAccess.statusCode()).isEqualTo(409);
+        assertThat(noAccess.body()).contains("no access to acme/legacy-service").contains("Choose repositories");
+
         // 4. Missed events: a push and a newly selected repository while PatchProof heard nothing. A sync catches up.
         String head3 = commit("acme", "billing-service", "NOTES.md", "more notes\n");
         Path stateFile = GIT_ROOT.resolve("mock-github.json");
@@ -181,6 +192,18 @@ class GitHubAppAcceptanceTest {
         drain();
         assertThat(currentSnapshot("acme/billing-service")).isEqualTo(head3 + "/PATCHPROOF");
         assertThat(repo("acme/legacy-service", "inventory_status")).isEqualTo("OK");
+        assertThat(repo("acme/legacy-service", "id")).isEqualTo(manualId);
+
+        // An upgrade of PatchProof clears the inventory commit (V9, V10): the same commit is read again, but only once.
+        String refreshes = "SELECT count(*) FROM job WHERE dedupe_key LIKE 'inventory:%:" + head3 + "'";
+        int before = count(refreshes);
+        jdbc.sql("UPDATE repository SET inventory_commit = NULL WHERE full_name = 'acme/billing-service'").update();
+        for (int i = 0; i < 2; i++) {
+            assertThat(post("/api/github/sync").statusCode()).isEqualTo(202);
+            drain();
+        }
+        assertThat(count(refreshes)).isEqualTo(before + 1);
+        assertThat(repo("acme/billing-service", "inventory_status")).isEqualTo("OK");
 
         // 5. Webhooks: wrong signature refused, redelivery accepted once.
         byte[] ping = "{\"zen\":\"Keep it logically awesome.\"}".getBytes(StandardCharsets.UTF_8);

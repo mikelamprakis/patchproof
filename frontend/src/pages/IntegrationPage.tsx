@@ -513,7 +513,7 @@ function SetupForm({ setup, repos, onSaved, onCancel }: {
                 )}
                 <label className="field full">
                   Headers
-                  <textarea className="mono" rows={1} value={h.headers} onChange={(e) => change(setHandshakes, h.key, { headers: e.target.value })} placeholder="X-Tenant: demo" />
+                  <textarea className="mono" rows={1} value={h.headers} onChange={(e) => change(setHandshakes, h.key, { headers: e.target.value })} placeholder="X-Tenant: acme" />
                 </label>
               </div>
               <Expectations list={h.expectations} onChange={(expectations) => change(setHandshakes, h.key, { expectations })} />

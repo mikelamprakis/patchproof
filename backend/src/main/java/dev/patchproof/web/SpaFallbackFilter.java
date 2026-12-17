@@ -13,14 +13,14 @@ import org.springframework.web.filter.OncePerRequestFilter;
 /**
  * In the Docker image the dashboard is bundled into the jar (classpath:/static). Its routes (/setup, /findings/12,
  * …) exist only in the browser, so a page load of one of them gets index.html and React Router takes over. API,
- * OAuth, actuator and mock paths, and anything that looks like a file (has a dot), are left alone. In development
+ * OAuth and actuator paths, and anything that looks like a file (has a dot), are left alone. In development
  * there is no bundled dashboard (Vite serves it) and this filter does nothing.
  */
 @Component
 public class SpaFallbackFilter extends OncePerRequestFilter {
 
     private static final List<String> SERVER_PATHS = List.of(
-            "/api/", "/oauth2/", "/login", "/logout", "/actuator", "/mock-osv", "/mock-github", "/error");
+            "/api/", "/oauth2/", "/login", "/logout", "/actuator", "/error");
 
     private final boolean bundled = new ClassPathResource("static/index.html").exists();
 

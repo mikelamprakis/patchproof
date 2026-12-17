@@ -54,11 +54,11 @@ public class SecurityConfig {
                                 && GitHubSignIn.DENIED.equals(o.getError().getErrorCode()) ? "denied" : "failed"))));
         http
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers("/api/ingest/**", "/api/github/webhook", "/api/github/setup/**", "/mock-osv/**",
-                                "/mock-github/**", "/api/auth/csrf", "/api/auth/providers", "/actuator/health").permitAll()
+                        .requestMatchers("/api/ingest/**", "/api/github/webhook", "/api/github/setup/**",
+                                "/api/auth/csrf", "/api/auth/providers", "/actuator/health").permitAll()
                         .requestMatchers("/api/**", "/actuator/**").authenticated()
                         .anyRequest().permitAll())
-                .csrf(csrf -> csrf.spa().ignoringRequestMatchers("/api/ingest/**", "/api/github/webhook", "/mock-osv/**", "/mock-github/**"))
+                .csrf(csrf -> csrf.spa().ignoringRequestMatchers("/api/ingest/**", "/api/github/webhook"))
                 .formLogin(form -> form
                         .loginProcessingUrl("/api/auth/login")
                         .successHandler((req, res, a) -> res.setStatus(HttpStatus.NO_CONTENT.value()))

@@ -9,7 +9,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import dev.patchproof.demo.MockOsvServer;
+import dev.patchproof.mock.MockOsvServer;
 import dev.patchproof.jobs.JobWorker;
 import dev.patchproof.repository.RepositoryService;
 import dev.patchproof.trigger.TriggerService;
@@ -51,7 +51,7 @@ import tools.jackson.databind.ObjectMapper;
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.DEFINED_PORT)
 @AutoConfigureMockMvc
-@ActiveProfiles("demo")
+@ActiveProfiles("mock")
 @Testcontainers
 class TriggerAcceptanceTest {
 

@@ -7,7 +7,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import dev.patchproof.demo.MockOsvServer;
+import dev.patchproof.mock.MockOsvServer;
 import dev.patchproof.jobs.JobWorker;
 import dev.patchproof.repository.RepositoryService;
 import dev.patchproof.scan.ScanService;
@@ -44,7 +44,7 @@ import tools.jackson.databind.node.ObjectNode;
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.DEFINED_PORT)
 @AutoConfigureMockMvc
-@ActiveProfiles("demo")
+@ActiveProfiles("mock")
 @Testcontainers
 class DetectionAcceptanceTest {
 

@@ -46,7 +46,7 @@ import tools.jackson.databind.ObjectMapper;
  * creating browser claims the app with "Sign in with GitHub" while strangers stay out → credentials survive a restart.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.DEFINED_PORT)
-@ActiveProfiles("demo")
+@ActiveProfiles("mock")
 @Testcontainers
 class GitHubAppSetupAcceptanceTest {
 
@@ -81,7 +81,7 @@ class GitHubAppSetupAcceptanceTest {
         registry.add("patchproof.github.app.webhook-secret", () -> "");
         registry.add("patchproof.github.app.refresh-inventory", () -> "false");
         registry.add("patchproof.data-dir", () -> TMP.resolve("data").toString());
-        registry.add("patchproof.demo.mock-github.git-root", () -> TMP.resolve("git").toString());
+        registry.add("patchproof.mock.github.git-root", () -> TMP.resolve("git").toString());
         registry.add("patchproof.work-dir", () -> TMP.resolve("work").toString());
         registry.add("patchproof.runner.mode", () -> "local");
         registry.add("patchproof.jobs.worker-enabled", () -> "false");

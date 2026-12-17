@@ -36,7 +36,7 @@ class AdapterToolsTest {
         var props = new PatchProofProperties("http://localhost", "/work", "/data", null, null, null,
                 new PatchProofProperties.Remediation("b", "mvn verify", Duration.ofMinutes(5), Duration.ofMinutes(5), "n", "e"),
                 new PatchProofProperties.Runner(System.getProperty("patchproof.test.runner", "local"), "m", "m", "2", "3g", null,
-                        "node:22-bookworm-slim", "patchproof-npm-cache", "ghcr.io/astral-sh/uv:python3.13-bookworm-slim", "patchproof-python-cache"), null, null, null, null, null, null, null);
+                        "node:22-bookworm-slim", "patchproof-npm-cache", "ghcr.io/astral-sh/uv:python3.13-bookworm-slim", "patchproof-python-cache"), null, null, null, null, null, null);
         runner = new BuildRunner(new CommandRunner(), props);
         npm = new NpmAdapter(runner, null, props);
         python = new PythonAdapter(runner, null, props);

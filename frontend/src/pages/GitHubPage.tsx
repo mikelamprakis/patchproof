@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { ArrowsClockwise, ArrowSquareOut, CheckCircle, Circle, GithubLogo, Plugs } from "@phosphor-icons/react";
 import { api, type GitHubStatus } from "../api";
+import { useGitHubReturn } from "../components/useGitHubReturn";
 import { ErrorAlert, SkeletonRows, relativeTime, useLoad } from "../components/ui";
 
 /** The GitHub App connection: setup checklist, installations, and recent webhook deliveries. */
@@ -14,6 +15,7 @@ export function GitHubPage() {
   const [syncError, setSyncError] = useState<string | null>(null);
   const [queued, setQueued] = useState(false);
   const syncedAfterInstall = useRef(false);
+  const { opened } = useGitHubReturn(refresh);
 
   // Back from installing on GitHub: sync right away rather than waiting for a webhook (off on a laptop) or the timer.
   useEffect(() => {
@@ -108,7 +110,7 @@ export function GitHubPage() {
                       ) : i.suspendedAt ? (
                         <span className="badge warn">Suspended</span>
                       ) : (
-                        <a className="btn btn-sm" href={i.configureUrl}>
+                        <a className="btn btn-sm" href={i.configureUrl} target="_blank" rel="noopener" onClick={opened}>
                           Choose repositories <ArrowSquareOut size={16} aria-hidden />
                         </a>
                       )}

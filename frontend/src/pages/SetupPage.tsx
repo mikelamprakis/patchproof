@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowRight, ArrowSquareOut, CheckCircle, GithubLogo, ShieldCheck } from "@phosphor-icons/react";
+import { ArrowRight, ArrowSquareOut, CheckCircle, DownloadSimple, GithubLogo, ShieldCheck } from "@phosphor-icons/react";
 import { api, type SetupStatus } from "../api";
 import { ErrorAlert } from "../components/ui";
 
@@ -215,6 +215,43 @@ function Connected({ status, signedIn, justCreated }: { status: SetupStatus; sig
           </>
         )}
       </section>
+      {signedIn && <LogoStep status={status} />}
     </div>
+  );
+}
+
+/** Where the app's own settings are on GitHub; its list of apps when we do not know who owns it. */
+function appSettingsUrl(status: SetupStatus): string | null {
+  const web = status.installUrl?.split("/apps/")[0];
+  if (!web) return null;
+  if (!status.owner) return `${web}/settings/apps`;
+  return status.ownerType === "Organization"
+    ? `${web}/organizations/${status.owner}/settings/apps/${status.slug}`
+    : `${web}/settings/apps/${status.slug}`;
+}
+
+/** GitHub has no API for an app's logo, so its owner uploads it. */
+function LogoStep({ status }: { status: SetupStatus }) {
+  const settings = appSettingsUrl(status);
+  return (
+    <section aria-labelledby="logo-h">
+      <h2 id="logo-h" className="step-title">Add the logo <span className="field-help">(optional)</span></h2>
+      <div className="logo-step">
+        <img src="/patchproof-logo.png" alt="PatchProof logo" width={48} height={48} />
+        <p className="muted">
+          GitHub shows a generated picture until you upload one. Download the logo, then upload it under{" "}
+          <strong>Display information</strong> in the app's settings.
+        </p>
+      </div>
+      <a className="btn full" href="/patchproof-logo.png" download="patchproof-logo.png">
+        <DownloadSimple size={18} aria-hidden /> Download the logo
+      </a>
+      {settings && (
+        <a className="btn full" href={settings} target="_blank" rel="noopener">
+          Open the app's settings <ArrowSquareOut size={18} aria-hidden />
+          <span className="sr-only">(opens in a new tab)</span>
+        </a>
+      )}
+    </section>
   );
 }

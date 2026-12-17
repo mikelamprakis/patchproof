@@ -54,8 +54,7 @@ public class GitHubTokenProvider {
             }
         }
         if (token == null || token.isBlank()) {
-            throw new IllegalStateException("no GitHub credential for " + fullName + ": install the PatchProof GitHub "
-                    + "App on it or configure patchproof.github.token");
+            throw new NoRepositoryAccessException(fullName, app.configured());
         }
         return token;
     }

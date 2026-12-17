@@ -1,13 +1,13 @@
-package dev.patchproof.demo;
+package dev.patchproof.mock;
 
-import static dev.patchproof.demo.MockGitHubServer.esc;
-import static dev.patchproof.demo.MockGitHubServer.page;
+import static dev.patchproof.mock.MockGitHubServer.esc;
+import static dev.patchproof.mock.MockGitHubServer.page;
 
 import dev.patchproof.config.PatchProofProperties;
-import dev.patchproof.demo.MockGitHubServer.CreatedApp;
-import dev.patchproof.demo.MockGitHubServer.Installation;
-import dev.patchproof.demo.MockGitHubServer.Issued;
-import dev.patchproof.demo.MockGitHubServer.State;
+import dev.patchproof.mock.MockGitHubServer.CreatedApp;
+import dev.patchproof.mock.MockGitHubServer.Installation;
+import dev.patchproof.mock.MockGitHubServer.Issued;
+import dev.patchproof.mock.MockGitHubServer.State;
 import dev.patchproof.github.GitHubAppAuth;
 import dev.patchproof.github.WebhookSignature;
 import java.io.IOException;
@@ -64,7 +64,7 @@ import tools.jackson.databind.ObjectMapper;
  */
 @RestController
 @RequestMapping("/mock-github")
-@ConditionalOnProperty(prefix = "patchproof.demo.mock-github", name = "enabled", havingValue = "true")
+@ConditionalOnProperty(prefix = "patchproof.mock.github", name = "enabled", havingValue = "true")
 public class MockGitHubApp {
 
     private static final Logger log = LoggerFactory.getLogger(MockGitHubApp.class);

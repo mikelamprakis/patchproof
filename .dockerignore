@@ -6,7 +6,6 @@
 .work
 .idea
 .vscode
-demo
 docs
 deploy
 backend/config

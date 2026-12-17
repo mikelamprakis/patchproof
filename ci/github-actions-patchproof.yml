@@ -1,6 +1,6 @@
 # Copy to .github/workflows/patchproof.yml in a Maven repository.
 # Uploads the resolved dependency tree of every default-branch commit to PatchProof.
-# Commit demo/ci/upload-maven-tree.sh into the repository as .patchproof/upload-maven-tree.sh
+# Commit ci/upload-maven-tree.sh into the repository as .patchproof/upload-maven-tree.sh
 # (a reviewed copy, rather than downloading a script at build time).
 name: PatchProof inventory
 on:

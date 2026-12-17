@@ -1,10 +1,8 @@
-# Live GitHub App settings. Copy to backend/config/application-live.yml (git-ignored; Spring Boot reads ./config/
-# automatically when started from backend/), fill in your values, then run:
-#   cd backend && mvn spring-boot:run -Dspring-boot.run.profiles=live
+# Your own settings, read on every start. Copy to backend/config/application-live.yml (git-ignored), fill in your
+# values, then run ./start.sh. You only need this file for an existing GitHub App or to change settings: without it,
+# the one-click setup at /setup creates the app for you.
 # The client secret and the private key are secrets: never commit them.
 spring:
-  datasource:
-    url: jdbc:postgresql://localhost:5434/patchproof_live   # separate from the demo database
   mail:
     host: localhost
     port: 1025                         # Mailpit captures email locally (http://localhost:8025)

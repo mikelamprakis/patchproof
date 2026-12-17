@@ -1,7 +1,6 @@
-package dev.patchproof.demo;
+package dev.patchproof.mock;
 
 import dev.patchproof.advisory.OsvRangeEvaluator;
-import dev.patchproof.config.PatchProofProperties;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -26,13 +25,13 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * Local stand-in for api.osv.dev that serves recorded OSV records from demo/osv-fixtures/&lt;scenario&gt;/.
+ * Local stand-in for api.osv.dev that serves recorded OSV records from src/test/fixtures/osv/&lt;scenario&gt;/.
  * It speaks the real wire format (querybatch with pagination, vulns/{id}), so the production client is the code
- * under test. Only active when patchproof.demo.mock-osv.enabled=true.
+ * under test. Only active when patchproof.mock.osv.enabled=true.
  */
 @RestController
 @RequestMapping("/mock-osv/v1")
-@ConditionalOnProperty(name = "patchproof.demo.mock-osv.enabled", havingValue = "true")
+@ConditionalOnProperty(name = "patchproof.mock.osv.enabled", havingValue = "true")
 public class MockOsvServer {
 
     private final Path fixturesDir;
@@ -41,8 +40,8 @@ public class MockOsvServer {
     private final AtomicReference<String> scenario;
     private final AtomicBoolean outage = new AtomicBoolean(false);
 
-    public MockOsvServer(PatchProofProperties properties, ObjectMapper json) {
-        var mock = properties.demo().mockOsv();
+    public MockOsvServer(MockProperties properties, ObjectMapper json) {
+        var mock = properties.osv();
         this.fixturesDir = Path.of(mock.fixturesDir()).toAbsolutePath().normalize();
         this.pageSize = Math.max(1, mock.pageSize());
         this.scenario = new AtomicReference<>(mock.scenario());

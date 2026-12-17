@@ -1,4 +1,4 @@
-package dev.patchproof.demo;
+package dev.patchproof.mock;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -41,7 +41,7 @@ import tools.jackson.databind.JsonNode;
  */
 @RestController
 @RequestMapping("/mock-github")
-@ConditionalOnProperty(prefix = "patchproof.demo.mock-github", name = "enabled", havingValue = "true")
+@ConditionalOnProperty(prefix = "patchproof.mock.github", name = "enabled", havingValue = "true")
 public class MockGitHubActions {
 
     private static final Pattern INPUT = Pattern.compile("\\$\\{\\{\\s*inputs\\.([A-Za-z0-9_]+)\\s*}}");

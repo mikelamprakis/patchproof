@@ -1,4 +1,4 @@
-package dev.patchproof.demo;
+package dev.patchproof.mock;
 
 import dev.patchproof.config.PatchProofProperties;
 import dev.patchproof.report.Markdown;
@@ -41,7 +41,7 @@ import tools.jackson.databind.ObjectMapper;
  */
 @RestController
 @RequestMapping("/mock-github")
-@ConditionalOnProperty(prefix = "patchproof.demo.mock-github", name = "enabled", havingValue = "true")
+@ConditionalOnProperty(prefix = "patchproof.mock.github", name = "enabled", havingValue = "true")
 public class MockGitHubServer {
 
     private static final Pattern NAME = Pattern.compile("[A-Za-z0-9_.-]+");
@@ -120,8 +120,8 @@ public class MockGitHubServer {
         public String createdAt;
     }
 
-    public MockGitHubServer(PatchProofProperties props, ObjectMapper json) {
-        this.gitRoot = Path.of(props.demo().mockGithub().gitRoot()).toAbsolutePath().normalize();
+    public MockGitHubServer(PatchProofProperties props, MockProperties mock, ObjectMapper json) {
+        this.gitRoot = Path.of(mock.github().gitRoot()).toAbsolutePath().normalize();
         this.stateFile = gitRoot.resolve("mock-github.json");
         this.token = props.github().token();
         this.webUrl = props.github().webUrl();

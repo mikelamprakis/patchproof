@@ -1,0 +1,41 @@
+# Profile of the tests: recorded OSV data and a mock GitHub, served by the application under test itself.
+patchproof:
+  github:
+    api-url: http://localhost:${server.port}/mock-github/api
+    web-url: http://localhost:${server.port}/mock-github
+    token: demo-installation-token        # only accepted by the mock; used for repositories added by hand
+    allow-file-clone-urls: true
+    app: # served by the mock GitHub
+      id: "424242"
+      slug: patchproof-demo
+      private-key-path: target/mock-github-app.pem   # generated on first start
+      webhook-secret: demo-webhook-secret
+      client-id: Iv1.patchproofdemo
+      client-secret: demo-client-secret
+      sync-interval: 5m
+  runner:
+    mode: docker
+  notifications:
+    recipients: [ops@patchproof.local, security-lead@patchproof.local]
+  osv:
+    base-url: http://localhost:${server.port}/mock-osv
+  repair:
+    provider: recorded
+    recorded-file: src/test/fixtures/repair/recorded.json
+  mock:
+    osv:
+      enabled: true
+      scenario: day1
+      page-size: 1   # one vuln per page, so every multi-advisory package exercises OSV pagination
+    github:
+      enabled: true
+  security:
+    github-logins: [demo-operator]        # who may "Sign in with GitHub"
+    operators:
+      - username: operator
+        password: "{bcrypt}$2y$10$h9e9ltaMPk6ubTTTrMtVOOuWhHW/hU6O0njuv9WR9h/eRAWeSBw3C"   # "patchproof"
+
+spring:
+  mail:
+    host: localhost
+    port: 1025        

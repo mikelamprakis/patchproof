@@ -147,7 +147,9 @@ public class InstallationSync implements JobHandler {
                         SELECT d.commit_sha, r.inventory_commit FROM repository r
                         LEFT JOIN dependency_snapshot d ON d.id = r.current_snapshot_id WHERE r.id = :id""")
                 .param("id", repoId).query((rs, n) -> new String[] {rs.getString(1), rs.getString(2)}).single();
-        if (head.get().equals(state[0]) || head.get().equals(state[1])) return;
+        if (head.get().equals(state[1])) return;
+        // Already imported. Without an inventory commit it is read again, once (see V9 and V10).
+        if (head.get().equals(state[0]) && state[1] != null) return;
         InventoryRefreshJobHandler.request(jobs, jdbc, repoId, head.get());
     }
 

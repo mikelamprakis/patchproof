@@ -17,7 +17,7 @@ import tools.jackson.databind.JsonNode;
 
 /**
  * Endpoint CI calls after resolving dependencies. Authenticated by the repository's ingest token, not by an
- * operator session. See demo/ci/upload-maven-tree.sh for the client side.
+ * operator session. See ci/upload-maven-tree.sh for the client side.
  */
 @RestController
 @RequestMapping("/api/ingest")

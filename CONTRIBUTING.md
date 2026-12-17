@@ -16,13 +16,11 @@ Thanks for helping. Bug reports, fixes, docs and new ecosystem adapters are all 
 You need Java 21, Maven, Node 22 and Docker.
 
 ```bash
-docker compose up -d db mailpit                  # PostgreSQL on 5434, Mailpit on 8025
-cd backend && mvn spring-boot:run -Dspring-boot.run.profiles=demo
-cd frontend && npm install && npm run dev        # http://localhost:5173
+./start.sh      # database, backend on 8085, dashboard on http://localhost:5173
 ```
 
-The demo profile replays recorded OSV data and runs a mock GitHub, so nothing leaves your machine. The README
-describes each demo; `demo/run-setup.sh` tries the one-click GitHub App setup on a second instance.
+It works on real GitHub repositories, so connect a test repository while developing. The tests need no account:
+they bring their own GitHub and OSV stand-ins (`backend/src/test/java/dev/patchproof/mock/`).
 
 ## Make the change
 

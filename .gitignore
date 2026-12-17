@@ -9,5 +9,4 @@ dist/
 .CLAUDE.md
 *.tsbuildinfo
 .work/
-demo/.local-git/
 backend/config/
