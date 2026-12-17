@@ -32,7 +32,7 @@ public class FindingController {
                         UNION SELECT g.id FROM advisory g
                         WHERE g.canonical_id = f.canonical_advisory_id AND g.id <> f.canonical_advisory_id) ids
                    )::text AS aliases_json,
-                   (SELECT json_agg(json_build_object('module', o.module, 'scope', o.scope, 'direct', o.direct,
+                   (SELECT json_agg(json_build_object('project', o.project_dir, 'module', o.module, 'scope', o.scope, 'direct', o.direct,
                                                       'path', o.path) ORDER BY o.direct DESC, jsonb_array_length(o.path))
                     FROM finding_occurrence o
                     WHERE o.finding_id = f.id AND o.snapshot_id = f.last_seen_snapshot_id)::text AS paths_json

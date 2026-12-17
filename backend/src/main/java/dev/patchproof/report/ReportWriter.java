@@ -134,7 +134,13 @@ public final class ReportWriter {
                         .append(v.introducedFindings().isEmpty() ? "none" : text(String.join(", ", v.introducedFindings())))
                         .append(".\n");
             }
-            if (r.build() != null) {
+            if (r.build() != null && !r.build().perProject().isEmpty()) {
+                md.append("\n**Builds:**\n\n").append(dev.patchproof.remediation.PullRequestRenderer.buildTable(r.build()));
+                if (!r.build().artifacts().isEmpty()) {
+                    md.append("\nArtifacts: ").append(String.join(", ", r.build().artifacts().stream()
+                            .map(a -> code(a.path()) + " sha256 " + code(a.sha256().substring(0, 16) + "…")).toList())).append("\n");
+                }
+            } else if (r.build() != null) {
                 md.append("\n**Build:** ").append(r.build().status().toLowerCase())
                         .append(r.build().failedStage() == null ? "" : " at " + code(r.build().failedStage()))
                         .append(" (").append(code(r.build().command())).append(")");
@@ -174,6 +180,10 @@ public final class ReportWriter {
             md.append("\n## ").append(text(r.repository())).append("\n\n");
             md.append("- Failure: ").append(failureKind(r)).append("\n");
             md.append("- Failed stage: ").append(code(failedStage(r))).append("\n");
+            if (r.build() != null && !r.build().perProject().isEmpty()) {
+                r.build().perProject().stream().filter(p -> !p.build().passed()).forEach(p -> md.append("- Failed project: ")
+                        .append(code(p.dir().isEmpty() ? "root folder" : p.dir() + "/")).append(" (").append(text(p.ecosystem())).append(")\n"));
+            }
             if (r.build() != null && r.build().note() != null) md.append("- ").append(text(r.build().note())).append("\n");
             if (r.repair() == null || r.repair().attempts().isEmpty()) {
                 md.append("- Repairs attempted: none (")

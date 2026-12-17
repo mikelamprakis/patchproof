@@ -33,7 +33,7 @@ public class FindingReconciler {
 
     public record Result(String status, int open, int created, int resolved, String note) {}
 
-    private record Occurrence(PackageKey key, String module, String scope, boolean direct, String pathJson) {}
+    private record Occurrence(PackageKey key, String project, String module, String scope, boolean direct, String pathJson) {}
 
     private record ExistingFinding(long id, String status, String fixedVersionsJson) {}
 
@@ -63,16 +63,21 @@ public class FindingReconciler {
                 .param("s", b)
                 .query((rs, n) -> new PackageKey(rs.getString(1), rs.getString(2), rs.getString(3))).list()));
 
+        Set<String> baselineProjects = new HashSet<>();
+        baseline.ifPresent(b -> baselineProjects.addAll(jdbc.sql(
+                        "SELECT DISTINCT ecosystem || ':' || project_dir FROM snapshot_module WHERE snapshot_id = :s")
+                .param("s", b).query(String.class).list()));
+
         Map<PackageKey, List<Occurrence>> occurrences = new LinkedHashMap<>();
         jdbc.sql("""
-                        SELECT p.ecosystem, p.name, p.version, p.scope, p.direct, p.path::text AS path, m.coordinates
+                        SELECT p.ecosystem, p.name, p.version, p.scope, p.direct, p.path::text AS path, m.coordinates, m.project_dir
                         FROM snapshot_package p JOIN snapshot_module m ON m.id = p.module_id
                         WHERE p.snapshot_id = :s ORDER BY p.id""")
                 .param("s", snapshotId)
                 .query((rs, n) -> {
                     var key = new PackageKey(rs.getString("ecosystem"), rs.getString("name"), rs.getString("version"));
                     return occurrences.computeIfAbsent(key, k -> new ArrayList<>()).add(new Occurrence(key,
-                            rs.getString("coordinates"), rs.getString("scope"), rs.getBoolean("direct"),
+                            rs.getString("project_dir"), rs.getString("coordinates"), rs.getString("scope"), rs.getBoolean("direct"),
                             rs.getString("path")));
                 }).list();
 
@@ -94,15 +99,18 @@ public class FindingReconciler {
                 }
                 if (adv.withdrawn() != null || !canonicalSeen.add(adv.canonicalId())) continue;
                 String origin = baseline.isEmpty() ? "ONBOARDING"
-                        : baselinePackages.contains(key) ? "NEW_ADVISORY" : "INTRODUCED_BY_CHANGE";
+                        : baselinePackages.contains(key) ? "NEW_ADVISORY"
+                        // A project that was not covered before is being onboarded; nobody changed its dependencies.
+                        : entry.getValue().stream().anyMatch(o -> baselineProjects.contains(key.ecosystem() + ":" + o.project()))
+                        ? "INTRODUCED_BY_CHANGE" : "ONBOARDING";
                 var upsert = upsertFinding(runId, repoId, snapshotId, key, adv, origin);
                 matched.add(upsert.id());
                 if (upsert.opened()) created++;
                 for (Occurrence o : entry.getValue()) {
                     jdbc.sql("""
-                                    INSERT INTO finding_occurrence (finding_id, snapshot_id, module, scope, direct, path)
-                                    VALUES (:f, :s, :m, :scope, :direct, :path::jsonb) ON CONFLICT DO NOTHING""")
-                            .param("f", upsert.id()).param("s", snapshotId).param("m", o.module())
+                                    INSERT INTO finding_occurrence (finding_id, snapshot_id, project_dir, module, scope, direct, path)
+                                    VALUES (:f, :s, :dir, :m, :scope, :direct, :path::jsonb) ON CONFLICT DO NOTHING""")
+                            .param("f", upsert.id()).param("s", snapshotId).param("m", o.module()).param("dir", o.project())
                             .param("scope", o.scope()).param("direct", o.direct()).param("path", o.pathJson())
                             .update();
                 }
@@ -119,7 +127,9 @@ public class FindingReconciler {
         for (var f : open) {
             if (matched.contains(f.getKey()) || uncertain.contains(f.getValue())) continue;
             String reason = occurrences.containsKey(f.getValue())
-                    ? "advisory no longer matches this version" : "package version no longer in the dependency tree";
+                    ? "advisory no longer matches this version"
+                    : switchedOff(f.getKey(), repoId) ? "its project is no longer covered"
+                    : "package version no longer in the dependency tree";
             jdbc.sql("""
                             UPDATE finding SET status = 'RESOLVED', resolved_at = now(), last_seen_snapshot_id = :s
                             WHERE id = :id""")
@@ -141,6 +151,15 @@ public class FindingReconciler {
                 .param("resolved", resolved).param("note", note).param("run", runId).param("repo", repoId)
                 .update();
         return new Result(status, openCount, created, resolved, note);
+    }
+
+    /** Whether the finding was only in projects that the operator has switched off since. */
+    private boolean switchedOff(long findingId, long repoId) {
+        return jdbc.sql("""
+                        SELECT count(*) > 0 AND count(*) = count(*) FILTER (WHERE NOT p.enabled)
+                        FROM finding f JOIN finding_occurrence o ON o.finding_id = f.id AND o.snapshot_id = f.last_seen_snapshot_id
+                        LEFT JOIN repository_project p ON p.repository_id = :repo AND p.dir = o.project_dir AND p.ecosystem = f.ecosystem
+                        WHERE f.id = :f""").param("repo", repoId).param("f", findingId).query(Boolean.class).single();
     }
 
     private record Upserted(long id, boolean opened) {}

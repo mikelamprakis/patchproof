@@ -66,6 +66,12 @@ public class NpmAdapter implements EcosystemAdapter {
         return ProjectFiles.exists(dir, "package.json") && lockfile(dir) != null;
     }
 
+    /** Workspaces share the lockfile above them, so a folder with its own lockfile is its own project. */
+    @Override
+    public boolean standsAlone(Path dir) {
+        return isProject(dir);
+    }
+
     @Override
     public String missing(Path dir) {
         if (!ProjectFiles.exists(dir, "package.json") || lockfile(dir) != null) return null;

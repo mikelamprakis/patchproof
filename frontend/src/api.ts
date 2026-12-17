@@ -1,6 +1,6 @@
 // Thin client for the PatchProof API. Session cookie auth; state-changing calls echo the XSRF-TOKEN cookie.
 
-export type DependencyPath = { module: string; scope: string; direct: boolean; path: string[] };
+export type DependencyPath = { project: string; module: string; scope: string; direct: boolean; path: string[] };
 
 export type Finding = {
   id: number;
@@ -60,12 +60,23 @@ export type Repository = {
   lastScanId: number | null;
   source: "MANUAL" | "GITHUB_APP";
   removedAt: string | null;
-  inventoryStatus: "QUEUED" | "RESOLVING" | "OK" | "FAILED" | "UNSUPPORTED" | null;
+  inventoryStatus: "QUEUED" | "RESOLVING" | "OK" | "PARTIAL" | "FAILED" | "UNSUPPORTED" | null;
   inventoryNote: string | null;
   inventoryCheckedAt: string | null;
   projectDir: string | null;
-  effectiveProjectDir: string;
+  projects: RepositoryProject[] | null;
   aiRepair: boolean;
+};
+
+/** One project inside a repository. dir is "" for the root. */
+export type RepositoryProject = {
+  dir: string;
+  ecosystem: Ecosystem;
+  enabled: boolean;
+  buildCommand: string | null;
+  status: "OK" | "FAILED" | null;
+  note: string | null;
+  packages: number;
 };
 
 export type Ecosystem = "Maven" | "npm" | "PyPI";
@@ -239,6 +250,7 @@ export type Build = {
   errorExcerpt: string[];
   artifacts: { path: string; sha256: string; bytes: number }[];
   note: string | null;
+  projects?: { dir: string; ecosystem: Ecosystem; changed: boolean; build: Build }[] | null;
 };
 
 export type RepairEdit = { tool: string; file: string; status: "APPLIED" | "REFUSED" | "FAILED"; reason: string | null; linesChanged: number };
@@ -428,6 +440,8 @@ export const api = {
   logout: () => request<void>("POST", "/api/auth/logout"),
   repositories: () => request<Repository[]>("GET", "/api/repositories"),
   setAiRepair: (id: number, enabled: boolean) => request<Repository>("PUT", `/api/repositories/${id}/ai-repair`, { enabled }),
+  updateProjects: (id: number, projects: Pick<RepositoryProject, "dir" | "ecosystem" | "enabled" | "buildCommand">[]) =>
+    request<Repository>("PUT", `/api/repositories/${id}/projects`, { projects }),
   repairStatus: () => request<RepairStatus>("GET", "/api/repair"),
   registerRepository: (r: { fullName: string; defaultBranch: string; cloneUrl?: string; buildCommand?: string }) =>
     request<{ repository: { id: number; fullName: string }; ingestToken: string }>("POST", "/api/repositories", r),

@@ -38,12 +38,25 @@ public final class RemediationModel {
 
     public record Artifact(String path, String sha256, long bytes) {}
 
+    /** projects: each project's own build, in a repository that has several. Null or empty otherwise. */
     public record Build(String status, String command, String runner, String failedStage, long durationMs,
-                        List<String> errorExcerpt, List<Artifact> artifacts, String note) {
+                        List<String> errorExcerpt, List<Artifact> artifacts, String note, List<ProjectBuild> projects) {
+        public Build(String status, String command, String runner, String failedStage, long durationMs,
+                     List<String> errorExcerpt, List<Artifact> artifacts, String note) {
+            this(status, command, runner, failedStage, durationMs, errorExcerpt, artifacts, note, List.of());
+        }
+
+        public List<ProjectBuild> perProject() {
+            return projects == null ? List.of() : projects;
+        }
+
         public boolean passed() {
             return "PASSED".equals(status);
         }
     }
+
+    /** dir: the project's folder, "" for the root. changed: false when it was only built for the integration tests. */
+    public record ProjectBuild(String dir, String ecosystem, boolean changed, Build build) {}
 
     /** One tool call of the repair loop: APPLIED, REFUSED (policy or limits) or FAILED (e.g. text not found). */
     public record RepairEdit(String tool, String file, String status, String reason, int linesChanged) {}

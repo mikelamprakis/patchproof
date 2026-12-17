@@ -11,13 +11,18 @@ import dev.patchproof.inventory.ProjectLocator;
 import dev.patchproof.exec.CommandRunner;
 import dev.patchproof.jobs.JobHandler;
 import dev.patchproof.jobs.JobQueue;
+import dev.patchproof.remediation.RemediationModel.Blocker;
 import dev.patchproof.remediation.RemediationModel.Build;
 import dev.patchproof.remediation.RemediationModel.Evidence;
 import dev.patchproof.remediation.RemediationModel.FindingInfo;
 import dev.patchproof.remediation.RemediationModel.Plan;
+import dev.patchproof.remediation.RemediationModel.ProjectBuild;
 import dev.patchproof.remediation.RemediationModel.Repair;
 import dev.patchproof.remediation.RemediationModel.Verification;
+import dev.patchproof.remediation.RemediationPlanner.Decision;
 import dev.patchproof.repair.BuildRepairer;
+import dev.patchproof.repository.Projects;
+import dev.patchproof.repository.Projects.Project;
 import dev.patchproof.scan.RunCoordinator;
 import dev.patchproof.scm.GitHubClient;
 import dev.patchproof.scm.GitHubTokenProvider;
@@ -27,7 +32,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -49,8 +57,7 @@ public class RemediationJobHandler implements JobHandler {
 
     private record Attempt(long id, long runId, long repoId, long snapshotId, String status, String baseCommit) {}
 
-    private record RepoInfo(String fullName, String defaultBranch, String cloneUrl, String buildCommand, String projectDir,
-                            boolean aiRepair) {}
+    private record RepoInfo(String fullName, String defaultBranch, String cloneUrl, boolean aiRepair) {}
 
     private final JdbcClient jdbc;
     private final ObjectMapper json;
@@ -65,12 +72,14 @@ public class RemediationJobHandler implements JobHandler {
     private final BuildRepairer repairer;
     private final Ecosystems ecosystems;
     private final IntegrationService integration;
+    private final Projects projects;
 
     public RemediationJobHandler(JdbcClient jdbc, ObjectMapper json, RemediationPlanner planner,
                                  CandidateVerifier verifier, BuildRunner builds, CommandRunner commands,
                                  GitHubClient github, GitHubTokenProvider tokens, RunCoordinator coordinator,
                                  PatchProofProperties props, BuildRepairer repairer, IntegrationService integration,
-                                 Ecosystems ecosystems) {
+                                 Ecosystems ecosystems, Projects projects) {
+        this.projects = projects;
         this.ecosystems = ecosystems;
         this.repairer = repairer;
         this.integration = integration;
@@ -107,15 +116,23 @@ public class RemediationJobHandler implements JobHandler {
                 .param("log", logFile.toString()).param("id", a.id()).update();
 
         try {
-            List<FindingInfo> findings = findings(a.repoId());
-            if (findings.isEmpty()) {
-                finish(a, "NO_ACTION", new Plan(List.of(), List.of()), null);
-                return;
+            // Each project is planned, patched, resolved and built on its own; the pull request holds all of them.
+            List<Project> covered = projects.covered(a.repoId());
+            boolean several = covered.size() > 1;
+            Map<Project, Decision> decisions = new LinkedHashMap<>();
+            Map<Project, List<FindingInfo>> open = new LinkedHashMap<>();
+            for (Project p : covered) {
+                List<FindingInfo> its = findings(a.repoId(), p);
+                if (its.isEmpty()) continue;
+                open.put(p, its);
+                Decision decision = planner.decide(its);
+                decisions.put(p, readable(a.snapshotId(), p) ? decision : unreadable(decision));
             }
-            var decision = planner.decide(findings);
-            if (decision.targets().isEmpty()) {
-                Plan plan = new Plan(List.of(), decision.blockers());
-                finish(a, decision.blockers().isEmpty() ? "NO_ACTION" : "BLOCKED", plan, null);
+            if (decisions.values().stream().allMatch(d -> d.targets().isEmpty())) {
+                Map<Project, Plan> blocked = new LinkedHashMap<>();
+                decisions.forEach((p, d) -> blocked.put(p, new Plan(List.of(), d.blockers())));
+                Plan plan = plan(blocked, several);
+                finish(a, plan.blockers().isEmpty() ? "NO_ACTION" : "BLOCKED", plan, null);
                 return;
             }
 
@@ -128,13 +145,18 @@ public class RemediationJobHandler implements JobHandler {
             GitWorkspace git = new GitWorkspace(commands, workingCopy, logFile, token);
             git.cloneAt(cloneUrl, a.baseCommit(), branch);
             // The tools run in the project folder (the root, or e.g. backend/ in a monorepo); paths stay repo-relative.
-            Path project = ProjectLocator.resolve(workingCopy, repo.projectDir());
-            EcosystemAdapter ecosystem = ecosystems.of(findings.getFirst().ecosystem());
-            if (!ecosystem.isProject(project)) {
-                throw new IllegalStateException("The project folder no longer holds a project of the kind that was scanned: "
-                        + ecosystem.describe() + ". Take the inventory again.");
+            Map<Project, Plan> plans = new LinkedHashMap<>();
+            for (var d : decisions.entrySet()) {
+                Path folder = ProjectLocator.resolve(workingCopy, d.getKey().dir());
+                EcosystemAdapter ecosystem = ecosystems.of(d.getKey().ecosystem());
+                if (!ecosystem.isProject(folder)) {
+                    throw new IllegalStateException("The project folder " + d.getKey().label() + " no longer holds a project of the kind "
+                            + "that was scanned: " + ecosystem.describe() + ". Take the inventory again.");
+                }
+                plans.put(d.getKey(), d.getValue().targets().isEmpty() ? new Plan(List.of(), d.getValue().blockers())
+                        : ecosystem.apply(workingCopy, folder, d.getValue(), logFile, heartbeat));
             }
-            Plan plan = ecosystem.apply(workingCopy, project, decision, logFile, heartbeat);
+            Plan plan = plan(plans, several);
             if (plan.changes().isEmpty()) {
                 finish(a, "BLOCKED", plan, null);
                 return;
@@ -149,30 +171,51 @@ public class RemediationJobHandler implements JobHandler {
             heartbeat.run();
 
             stage(a, "RESOLVING");
-            Verification verification = verifier.verify(ecosystem, project, logFile, plan, findings);
+            Map<Project, Verification> verifications = new LinkedHashMap<>();
+            for (var p : plans.entrySet()) {
+                if (p.getValue().changes().isEmpty()) continue;
+                verifications.put(p.getKey(), verifier.verify(ecosystems.of(p.getKey().ecosystem()),
+                        ProjectLocator.resolve(workingCopy, p.getKey().dir()), logFile, p.getValue(), open.get(p.getKey())));
+                heartbeat.run();
+            }
+            Verification verification = several ? ProjectResults.verification(verifications) : verifications.values().iterator().next();
             save(a, "verification", verification);
-            heartbeat.run();
 
             stage(a, "BUILDING");
-            Build build = verification.resolved() ? build(ecosystem, workingCopy, project, logFile, repo)
-                    : new Build("NOT_RUN", ecosystem.build(project, command(repo)).describe(), builds.mode(), "dependency-resolution", 0, List.of(),
-                    List.of(), "Skipped because the patched project could not be resolved.");
+            // Integration tests in containers start this repository's jars, also when only its frontend was upgraded.
+            boolean needsJars = integration.startsContainers(a.repoId());
+            Map<Project, Build> results = new LinkedHashMap<>();
+            for (Project p : covered) {
+                Verification its = verifications.get(p);
+                if (its == null && !(needsJars && p.ecosystem().equals("Maven"))) continue;
+                results.put(p, its == null || its.resolved() ? build(p, workingCopy, logFile)
+                        : new Build("NOT_RUN", ecosystems.of(p.ecosystem()).build(ProjectLocator.resolve(workingCopy, p.dir()), p.buildCommand())
+                        .describe(), builds.mode(), "dependency-resolution", 0, List.of(), List.of(),
+                        "Skipped because the patched project could not be resolved."));
+                heartbeat.run();
+            }
+            Build build = build(results, verifications.keySet(), several);
             save(a, "build", build);
-            heartbeat.run();
 
             Repair repair = null;
-            if (repo.aiRepair() && BuildRepairer.repairable(build)) {
-                if (!repairer.available()) {
-                    repair = new Repair("UNAVAILABLE", null, "AI repair is on for this repository, but no repair "
-                            + "provider is configured (patchproof.repair.provider).", build.failedStage(), build.errorExcerpt(), List.of(),
-                            null, null, List.of(), List.of());
+            List<Project> broken = results.entrySet().stream().filter(e -> !e.getValue().passed()).map(Map.Entry::getKey).toList();
+            // Only a project this pull request changes: an older problem elsewhere is not the upgrade's doing.
+            if (repo.aiRepair() && broken.stream().anyMatch(p -> verifications.containsKey(p) && BuildRepairer.repairable(results.get(p)))) {
+                Project project = broken.getFirst();
+                Build failed = results.get(project);
+                if (!repairer.available() || broken.size() > 1) {
+                    repair = new Repair("UNAVAILABLE", null, broken.size() > 1
+                            ? "The builds of " + broken.size() + " projects fail. AI repair only helps when a single project is broken."
+                            : "AI repair is on for this repository, but no repair provider is configured (patchproof.repair.provider).",
+                            failed.failedStage(), failed.errorExcerpt(), List.of(), null, null, List.of(), List.of());
                 } else {
                     stage(a, "REPAIRING");
-                    var result = repairer.repair(new BuildRepairer.Context(workingCopy, project, git, a.baseCommit(), plan,
-                            build, () -> build(ecosystem, workingCopy, project, logFile, repo),
-                            props.remediation().commitAuthorName(), props.remediation().commitAuthorEmail(), heartbeat, ecosystem.ecosystem()));
+                    var result = repairer.repair(new BuildRepairer.Context(workingCopy, ProjectLocator.resolve(workingCopy, project.dir()),
+                            git, a.baseCommit(), plans.get(project), failed, () -> build(project, workingCopy, logFile),
+                            props.remediation().commitAuthorName(), props.remediation().commitAuthorEmail(), heartbeat, project.ecosystem()));
                     repair = result.repair();
-                    build = result.build();
+                    results.put(project, result.build());
+                    build = build(results, verifications.keySet(), several);
                     if (result.commit() != null) {
                         patchSha = result.commit();
                         jdbc.sql("UPDATE remediation_attempt SET patch_commit = :sha WHERE id = :id")
@@ -189,7 +232,7 @@ public class RemediationJobHandler implements JobHandler {
             if (integration.covers(a.repoId())) {
                 stage(a, "TESTING");
                 var candidate = verification.passed() && build.passed() ? new IntegrationTester.Candidate(a.repoId(), repo.fullName(),
-                        patchSha, a.baseCommit(), workingCopy, project, build.artifacts()) : null;
+                        patchSha, a.baseCommit(), workingCopy, ProjectLocator.resolve(workingCopy, covered.getFirst().dir()), build.artifacts()) : null;
                 if (candidate != null && integration.needsPushedCommit(a.repoId())) {
                     git.forcePush(cloneUrl, branch);
                     github.createStatus(repo.fullName(), patchSha, "pending", "Integration tests are running",
@@ -204,7 +247,8 @@ public class RemediationJobHandler implements JobHandler {
                     && (repair == null || repair.needsReview().isEmpty())
                     && tests.stream().noneMatch(IntegrationModel.Result::blocksPullRequest);
             git.forcePush(cloneUrl, branch);
-            long prId = publish(a, repo, plan, verification, build, repair, tests, ready, patchSha, findings);
+            long prId = publish(a, repo, plan, verification, build, repair, tests, ready, patchSha,
+                    open.values().stream().flatMap(List::stream).toList());
             jdbc.sql("UPDATE remediation_attempt SET pull_request_id = :pr WHERE id = :id")
                     .param("pr", prId).param("id", a.id()).update();
             finish(a, ready ? "PR_READY" : "PR_DRAFT", plan, null);
@@ -231,8 +275,40 @@ public class RemediationJobHandler implements JobHandler {
 
     // --- stages -------------------------------------------------------------------------------------------------
 
-    private Build build(EcosystemAdapter ecosystem, Path workingCopy, Path project, Path logFile, RepoInfo repo) throws IOException {
-        var plan = ecosystem.build(project, command(repo));
+    /** Whether the snapshot holds what this project needs at its own commit, not dependencies kept from an earlier one. */
+    private boolean readable(long snapshotId, Project p) {
+        return jdbc.sql("""
+                        SELECT count(*) FROM snapshot_module
+                        WHERE snapshot_id = :s AND project_dir = :dir AND ecosystem = :eco AND resolved_commit IS NOT NULL""")
+                .param("s", snapshotId).param("dir", p.dir()).param("eco", p.ecosystem()).query(Integer.class).single() == 0;
+    }
+
+    /** Nothing can be upgraded in files that cannot be read; the repository's other projects carry on. */
+    private static Decision unreadable(Decision d) {
+        List<Blocker> blockers = new ArrayList<>(d.blockers());
+        for (var t : d.targets()) {
+            blockers.add(new Blocker(t.packageName(), t.fromVersion(), RemediationPlanner.ids(t.findings()),
+                    RemediationPlanner.aliases(t.findings()), "Version " + t.toVersion() + " fixes this, but this project's dependencies "
+                    + "could not be read at the current commit. See the repository's inventory note.", t.evidence()));
+        }
+        return new Decision(List.of(), blockers);
+    }
+
+    private static Plan plan(Map<Project, Plan> plans, boolean several) {
+        if (several) return ProjectResults.plan(plans);
+        return plans.isEmpty() ? new Plan(List.of(), List.of()) : plans.values().iterator().next();
+    }
+
+    private static Build build(Map<Project, Build> results, Set<Project> changed, boolean several) {
+        if (!several) return results.values().iterator().next();
+        return ProjectResults.build(results.entrySet().stream().map(e -> new ProjectBuild(e.getKey().dir(), e.getKey().ecosystem(),
+                changed.contains(e.getKey()), e.getValue())).toList());
+    }
+
+    private Build build(Project p, Path workingCopy, Path logFile) throws IOException {
+        EcosystemAdapter ecosystem = ecosystems.of(p.ecosystem());
+        Path project = ProjectLocator.resolve(workingCopy, p.dir());
+        var plan = ecosystem.build(project, p.buildCommand());
         String runner = builds.mode().equals("docker") ? "docker " + ecosystem.sandbox().image() : "local";
         long millis = 0;
         for (var step : plan.steps()) {
@@ -315,14 +391,13 @@ public class RemediationJobHandler implements JobHandler {
 
     private RepoInfo repo(long id) {
         return jdbc.sql("""
-                        SELECT full_name, default_branch, clone_url, build_command,
-                               COALESCE(project_dir, detected_project_dir, ''), ai_repair FROM repository WHERE id = :id""")
+                        SELECT full_name, default_branch, clone_url, ai_repair FROM repository WHERE id = :id""")
                 .param("id", id).query((rs, n) -> new RepoInfo(rs.getString(1), rs.getString(2), rs.getString(3),
-                        rs.getString(4), rs.getString(5), rs.getBoolean(6))).single();
+                        rs.getBoolean(4))).single();
     }
 
-    /** Open findings with their latest dependency paths and the advisory facts the PR and reports cite. */
-    List<FindingInfo> findings(long repoId) {
+    /** One project's open findings, with their latest dependency paths in it, and the advisory facts the PR and reports cite. */
+    private List<FindingInfo> findings(long repoId, Project project) {
         return jdbc.sql("""
                         SELECT f.id, f.canonical_advisory_id, f.ecosystem, f.package_name, f.version,
                                f.fixed_versions::text AS fixes, a.summary, a.raw -> 'database_specific' ->> 'severity' AS severity,
@@ -332,13 +407,15 @@ public class RemediationJobHandler implements JobHandler {
                                 WHERE g.canonical_id = f.canonical_advisory_id)::text AS aliases,
                                (SELECT COALESCE(json_agg(json_build_object('path', o.path, 'scope', o.scope)), '[]')
                                 FROM finding_occurrence o
-                                WHERE o.finding_id = f.id AND o.snapshot_id = f.last_seen_snapshot_id)::text AS paths
+                                WHERE o.finding_id = f.id AND o.snapshot_id = f.last_seen_snapshot_id
+                                  AND o.project_dir = :dir)::text AS paths
                         FROM finding f LEFT JOIN advisory a ON a.id = f.canonical_advisory_id
                         WHERE f.repository_id = :repo AND f.status = 'OPEN'
-                          AND f.ecosystem = (SELECT s.ecosystem FROM repository r JOIN dependency_snapshot s
-                                             ON s.id = r.current_snapshot_id WHERE r.id = :repo)
+                          AND f.ecosystem = :eco
+                          AND EXISTS (SELECT 1 FROM finding_occurrence o WHERE o.finding_id = f.id
+                                      AND o.snapshot_id = f.last_seen_snapshot_id AND o.project_dir = :dir)
                         ORDER BY f.package_name, f.version, f.canonical_advisory_id""")
-                .param("repo", repoId)
+                .param("repo", repoId).param("dir", project.dir()).param("eco", project.ecosystem())
                 .query((rs, n) -> {
                     List<String> fixes = new ArrayList<>();
                     json.readTree(rs.getString("fixes")).forEach(x -> fixes.add(x.asString()));
@@ -386,11 +463,6 @@ public class RemediationJobHandler implements JobHandler {
 
     private String cloneUrl(RepoInfo repo) {
         return repo.cloneUrl() != null ? repo.cloneUrl() : props.github().webUrl() + "/" + repo.fullName() + ".git";
-    }
-
-    /** The operator's own build command, or null for the ecosystem's default. */
-    private static String command(RepoInfo repo) {
-        return repo.buildCommand() != null && !repo.buildCommand().isBlank() ? repo.buildCommand() : null;
     }
 
     private static String commitMessage(Plan plan) {

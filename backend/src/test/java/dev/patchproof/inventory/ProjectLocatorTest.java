@@ -14,7 +14,7 @@ class ProjectLocatorTest {
     @TempDir Path repo;
 
     private List<String> found() throws Exception {
-        return ProjectLocator.find(repo, d -> Files.isRegularFile(d.resolve("pom.xml")));
+        return ProjectLocator.find(repo, d -> Files.isRegularFile(d.resolve("pom.xml")), d -> Files.exists(d.resolve("own.lock")));
     }
 
     private void pom(String dir) throws Exception {
@@ -58,5 +58,16 @@ class ProjectLocatorTest {
         assertThatThrownBy(() -> ProjectLocator.validDir("a/./b")).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> ProjectLocator.validDir("a b")).isInstanceOf(IllegalArgumentException.class);
         assertThat(ProjectLocator.resolve(repo, "backend")).isEqualTo(repo.toAbsolutePath().normalize().resolve("backend"));
+    }
+
+    @Test
+    void keepsAProjectBelowAnotherOnlyWhenItStandsAlone(@org.junit.jupiter.api.io.TempDir Path repo) throws Exception {
+        for (String d : java.util.List.of("", "module", "tools/lint")) {
+            Files.createDirectories(repo.resolve(d));
+            Files.writeString(repo.resolve(d).resolve("pom.xml"), "<project/>");
+        }
+        Files.writeString(repo.resolve("tools/lint/own.lock"), "");
+        org.assertj.core.api.Assertions.assertThat(ProjectLocator.find(repo, d -> Files.exists(d.resolve("pom.xml")),
+                d -> Files.exists(d.resolve("own.lock")))).containsExactly("", "tools/lint");
     }
 }

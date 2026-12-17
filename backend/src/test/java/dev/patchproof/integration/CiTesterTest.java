@@ -44,7 +44,7 @@ class CiTesterTest {
     void setUp() {
         PatchProofProperties props = mock(PatchProofProperties.class);
         when(props.integration()).thenReturn(new PatchProofProperties.Integration(null, "1", "1m", null, null, null, Duration.ofMillis(1)));
-        when(current.repository(anyLong())).thenReturn(new CurrentVersions.Repo(1, "acme/orders", null, null, "", SHA));
+        when(current.repository(anyLong())).thenReturn(new CurrentVersions.Repo(1, "acme/orders", null, java.util.List.of(), SHA));
         when(actions.dispatch(anyString(), anyString(), anyString(), any())).thenReturn(new GitHubActions.Run(42, "https://github.example/run/42"));
         when(actions.failedSteps(anyString(), anyLong())).thenReturn(List.of("integration / Start the services"));
         tester = new CiTester(actions, current, mock(JdbcClient.class, RETURNS_DEEP_STUBS), JsonMapper.builder().build(), props);

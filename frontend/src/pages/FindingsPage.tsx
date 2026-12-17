@@ -1,7 +1,7 @@
 import { Link, useSearchParams } from "react-router-dom";
 import { Bug, CheckCircle } from "@phosphor-icons/react";
 import { api } from "../api";
-import { ErrorAlert, OriginBadge, PathView, SeverityBadge, SkeletonRows, StatusBadge, relativeTime, useLoad } from "../components/ui";
+import { ErrorAlert, OriginBadge, PathView, SeverityBadge, SkeletonRows, StatusBadge, relativeTime, useLoad, projectFolder } from "../components/ui";
 
 const SEVERITY_ORDER: Record<string, number> = { CRITICAL: 0, HIGH: 1, MODERATE: 2, MEDIUM: 2, LOW: 3 };
 
@@ -92,6 +92,9 @@ export function FindingsPage() {
                       {f.aliases?.length ? ` · ${f.aliases.join(", ")}` : ""} — {f.summary ?? "No summary"}
                     </div>
                     {f.paths?.[0] && <PathView path={f.paths[0]} />}
+                    {f.paths?.some((p) => p.project) && (
+                      <div className="subtle" style={{ marginTop: 4 }}>in {[...new Set(f.paths.map((p) => projectFolder(p.project)))].join(", ")}</div>
+                    )}
                     {f.paths && f.paths.length > 1 && (
                       <div className="subtle" style={{ marginTop: 4 }}>+{f.paths.length - 1} more path{f.paths.length > 2 ? "s" : ""}</div>
                     )}

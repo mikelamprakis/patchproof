@@ -5,7 +5,7 @@ import {
   Prohibit, Sparkle, Terminal, WarningOctagon, XCircle,
 } from "@phosphor-icons/react";
 import { api, type Attempt, type EmailDelivery, type Outcome, type Repair, type ScanRun } from "../api";
-import { ErrorAlert, SkeletonRows, StatusBadge, duration, formatTime, shortSha, useLoad } from "../components/ui";
+import { ECOSYSTEM, ErrorAlert, SkeletonRows, StatusBadge, duration, formatTime, projectFolder, shortSha, useLoad } from "../components/ui";
 import { IntegrationResultView } from "../components/IntegrationResult";
 import { RunCard, isActive } from "./ScansPage";
 
@@ -209,7 +209,9 @@ function AttemptCard({ attempt: a, onRetried }: { attempt: Attempt; onRetried: (
             <Check
               ok={a.build ? a.build.status === "PASSED" : null}
               label={a.build ? (a.build.status === "PASSED" ? (a.build.note ? "Passed, with a note" : "Build and tests passed") : a.build.status === "NOT_RUN" ? "Build not run" : `Build failed${a.build.failedStage ? ` at ${a.build.failedStage}` : ""}`) : "Build"}
-              detail={a.build ? `${a.build.command} · ${(a.build.durationMs / 1000).toFixed(1)} s${a.build.note ? ` · ${a.build.note}` : ""}` : undefined}
+              detail={a.build?.projects?.length ? a.build.status === "PASSED"
+                ? `${a.build.projects.length} project${a.build.projects.length === 1 ? "" : "s"} built`
+                : `in ${a.build.projects.filter((p) => p.build.status !== "PASSED").map((p) => projectFolder(p.dir)).join(", ")}` : a.build ? `${a.build.command} · ${(a.build.durationMs / 1000).toFixed(1)} s${a.build.note ? ` · ${a.build.note}` : ""}` : undefined}
             />
             {a.repair && a.repair.status !== "UNAVAILABLE" && (
               <Check
@@ -233,6 +235,27 @@ function AttemptCard({ attempt: a, onRetried }: { attempt: Attempt; onRetried: (
             ))}
           </ul>
         ) : null}
+
+        {!!a.build?.projects?.length && (
+          <ul className="project-builds" aria-label="Builds per project">
+            {a.build.projects.map((p) => (
+              <li key={`${p.dir}:${p.ecosystem}`}>
+                {p.build.status === "PASSED"
+                  ? <CheckCircle size={18} weight="fill" className="ok-fg" aria-label="Passed" />
+                  : <XCircle size={18} weight="fill" className="fail-fg" aria-label="Failed" />}
+                <div>
+                  <code>{projectFolder(p.dir)}</code> <span className="badge outline">{ECOSYSTEM[p.ecosystem] ?? p.ecosystem}</span>{" "}
+                  {p.build.status === "PASSED" ? "passed" : p.build.status === "NOT_RUN" ? "not built" : `failed${p.build.failedStage ? ` at ${p.build.failedStage}` : ""}`}
+                  <div className="subtle wrap-anywhere">
+                    {p.build.command} · {(p.build.durationMs / 1000).toFixed(1)} s
+                    {!p.changed && " · not changed, built for the integration tests"}
+                    {p.build.note && ` · ${p.build.note}`}
+                  </div>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
 
         {changes.length > 0 && (
           <div className="table-wrap bordered">

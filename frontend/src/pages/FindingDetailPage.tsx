@@ -53,7 +53,7 @@ export function FindingDetailPage() {
                   {(f.paths ?? []).map((p, i) => (
                     <div key={i}>
                       <div className="subtle">
-                        {p.direct ? "Direct dependency" : "Transitive dependency"} of <code>{p.module}</code>
+                        {p.direct ? "Direct dependency" : "Transitive dependency"} of <code>{p.module}</code>{p.project && <> in <code>{p.project}/</code></>}
                       </div>
                       <PathView path={p} />
                     </div>

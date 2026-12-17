@@ -48,7 +48,7 @@ Re-running a crashed job is safe: it skips terminal runs and repos already recon
 
 | Origin | Rule |
 |---|---|
-| `ONBOARDING` | The repository has no previous completed scan |
+| `ONBOARDING` | The repository has no previous completed scan, or the project was not covered before |
 | `NEW_ADVISORY` | The package version was in the last scanned snapshot, so the advisory is what changed |
 | `INTRODUCED_BY_CHANGE` | The package version arrived with a dependency change |
 
@@ -77,6 +77,17 @@ Everything outside `ecosystem` works on (ecosystem, package, version) and never 
 
 `AdapterToolsTest` runs the real tools. Add `-DargLine=-Dpatchproof.test.runner=docker` to run it in the sandbox
 images, whose tool versions can behave differently from yours.
+
+**Several projects.** `repository_project` lists a repository's projects (folder and ecosystem) and the operator's choice.
+
+- A snapshot still describes one commit of the whole repository; its modules carry the project they belong to. A
+  project that cannot be read at that commit is copied from the previous snapshot, with `resolved_commit` naming where
+  it comes from. Without that copy its findings would look resolved.
+- A CI upload covers one Maven project. The others are copied the same way, then read by an `INVENTORY_REFRESH` job.
+- A finding stays one per repository, advisory, package and version. `finding_occurrence` says in which projects.
+- An attempt plans, patches, verifies and builds each project with findings and makes one upgrade commit. `ProjectResults`
+  combines the results; `build.projects` keeps each one. Projects copied from an earlier commit become blockers.
+- Unchanged Maven projects are built too when an integration test needs their jars.
 
 **Restarts.** Job leases are two minutes and renewed in the background while a job runs, so a stopped server's work
 is claimed again soon after. An attempt starts over from a fresh clone, after stopping build containers that still

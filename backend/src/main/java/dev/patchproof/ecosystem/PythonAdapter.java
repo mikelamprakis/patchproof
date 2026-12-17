@@ -71,6 +71,11 @@ public class PythonAdapter implements EcosystemAdapter {
     }
 
     @Override
+    public boolean standsAlone(Path dir) {
+        return kind(dir) == Kind.UV || kind(dir) == Kind.POETRY;
+    }
+
+    @Override
     public String missing(Path dir) {
         if (isProject(dir)) return null;
         if (ProjectFiles.exists(dir, "Pipfile")) {

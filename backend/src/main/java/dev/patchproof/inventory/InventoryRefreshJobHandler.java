@@ -3,6 +3,10 @@ package dev.patchproof.inventory;
 import dev.patchproof.config.PatchProofProperties;
 import dev.patchproof.ecosystem.EcosystemAdapter;
 import dev.patchproof.ecosystem.Ecosystems;
+import dev.patchproof.ecosystem.Ecosystems.Found;
+import dev.patchproof.inventory.SnapshotService.ProjectModules;
+import dev.patchproof.repository.Projects;
+import dev.patchproof.repository.Projects.Key;
 import dev.patchproof.exec.CommandRunner;
 import dev.patchproof.jobs.JobHandler;
 import dev.patchproof.jobs.JobQueue;
@@ -12,7 +16,9 @@ import dev.patchproof.scm.GitWorkspace;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.List;
 import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -38,13 +44,15 @@ public class InventoryRefreshJobHandler implements JobHandler {
     private final RepositoryService repositories;
     private final SnapshotService snapshots;
     private final Ecosystems ecosystems;
+    private final Projects projects;
     private final CommandRunner commands;
     private final GitHubTokenProvider tokens;
     private final PatchProofProperties props;
 
     public InventoryRefreshJobHandler(JdbcClient jdbc, ObjectMapper json, RepositoryService repositories,
                                       SnapshotService snapshots, Ecosystems ecosystems, CommandRunner commands,
-                                      GitHubTokenProvider tokens, PatchProofProperties props) {
+                                      GitHubTokenProvider tokens, PatchProofProperties props, Projects projects) {
+        this.projects = projects;
         this.jdbc = jdbc;
         this.json = json;
         this.repositories = repositories;
@@ -102,53 +110,84 @@ public class InventoryRefreshJobHandler implements JobHandler {
             String token = cloneUrl.startsWith("https://") ? tokens.tokenFor(repo.fullName()) : null;
             new GitWorkspace(commands, workingCopy, logFile, token).cloneAt(cloneUrl, commit, "patchproof-inventory");
             heartbeat.run();
-            // The operator's folder wins; otherwise find the project (root, or e.g. backend/ in a monorepo).
+            // The operator's folder wins; otherwise find every project (root, backend/, frontend/, ...).
             String override = row[2];
-            String projectDir;
-            EcosystemAdapter ecosystem;
-            String also = "";
+            List<Found> found;
+            String missing;
             if (override != null) {
-                projectDir = override;
-                Path dirPath = ProjectLocator.resolve(workingCopy, projectDir);
-                ecosystem = ecosystems.at(dirPath).orElse(null);
-                if (ecosystem == null) {
-                    String missing = ecosystems.missing(dirPath);
-                    status(repoId, "UNSUPPORTED", missing != null ? missing : "No supported project in the configured folder "
-                            + (projectDir.isEmpty() ? "(repository root)" : projectDir + "/") + ". Supported: " + ecosystems.supported() + ".");
-                    return;
-                }
+                Path folder = ProjectLocator.resolve(workingCopy, override);
+                found = ecosystems.at(folder).stream().map(a -> new Found(override, a)).toList();
+                missing = !found.isEmpty() ? null : ecosystems.missing(folder) != null ? ecosystems.missing(folder)
+                        : "No supported project in the configured folder " + (override.isEmpty() ? "(repository root)" : override + "/")
+                        + ". Supported: " + ecosystems.supported() + ".";
             } else {
-                var found = ecosystems.detect(workingCopy);
-                jdbc.sql("UPDATE repository SET detected_project_dir = :d WHERE id = :id").param("d", found.dir())
-                        .param("id", repoId).update();
-                if (found.adapter() == null) {
-                    status(repoId, "UNSUPPORTED", found.note());
-                    return;
-                }
-                ecosystem = found.adapter();
-                projectDir = found.dir();
-                if (!found.others().isEmpty()) {
-                    also = "; not covered: other projects in " + String.join(", ", found.others()) + " (set the project folder to choose)";
-                }
+                var detection = ecosystems.detect(workingCopy);
+                found = detection.projects();
+                missing = detection.note();
+                jdbc.sql("UPDATE repository SET detected_project_dir = :d WHERE id = :id")
+                        .param("d", found.isEmpty() ? null : found.getFirst().dir()).param("id", repoId).update();
             }
-            Path project = ProjectLocator.resolve(workingCopy, projectDir);
-            var resolved = ecosystem.inventory(project, logFile);
-            if (!resolved.ok()) {
-                // Deterministic for this commit: record it and wait for the next commit instead of retrying.
-                status(repoId, "FAILED", resolved.note() + " Commit " + commit.substring(0, 12) + ". See the log.");
+            if (found.isEmpty()) {
+                status(repoId, "UNSUPPORTED", missing);
                 return;
             }
-            var result = snapshots.importModules(repo, commit, "refs/heads/" + repo.defaultBranch(), ecosystem.ecosystem(),
-                    resolved.modules(), "PATCHPROOF");
-            status(repoId, "OK", ecosystem.ecosystem() + ": " + result.modules() + " modules, " + result.packages() + " packages at "
-                    + commit.substring(0, 12) + (projectDir.isEmpty() ? "" : " in " + projectDir + "/") + also
-                    + (resolved.note() == null ? "" : ". " + resolved.note()));
+            projects.found(repoId, found.stream().map(f -> new Key(f.dir(), f.adapter().ecosystem())).toList());
+            resolve(repo, commit, workingCopy, logFile, missing, heartbeat);
         } catch (IOException | RuntimeException e) {
             status(repoId, "FAILED", "Could not take the inventory: " + e.getMessage());
             throw e;
         } finally {
             deleteRecursively(workingCopy);
         }
+    }
+
+    /** Reads each covered project. One that cannot be read keeps its last known dependencies and does not stop the others. */
+    private void resolve(RepositoryService.Repo repo, String commit, Path workingCopy, Path logFile, String missing, Runnable heartbeat) {
+        List<ProjectModules> modules = new ArrayList<>();
+        List<String> notes = new ArrayList<>();
+        List<String> problems = new ArrayList<>();
+        boolean anyRead = false;
+        for (var project : projects.covered(repo.id())) {
+            Key key = new Key(project.dir(), project.ecosystem());
+            String where = project.dir().isEmpty() ? "" : " in " + project.dir() + "/";
+            EcosystemAdapter.Inventory resolved;
+            try {
+                resolved = ecosystems.of(project.ecosystem()).inventory(ProjectLocator.resolve(workingCopy, project.dir()), logFile);
+            } catch (IOException | RuntimeException e) {
+                log.warn("Inventory of {}{} at {} failed", repo.fullName(), where, commit, e);
+                resolved = EcosystemAdapter.Inventory.failed("The " + project.ecosystem() + " project could not be read: "
+                        + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage().lines().findFirst().orElse("")));
+            }
+            heartbeat.run();
+            if (resolved.ok()) {
+                anyRead = true;
+                modules.add(new ProjectModules(key, null, resolved.modules()));
+                projects.status(repo.id(), key, "OK", resolved.note());
+                notes.add(project.ecosystem() + ": " + resolved.modules().size() + " modules, "
+                        + resolved.modules().stream().mapToInt(m -> m.packages().size()).sum() + " packages" + where
+                        + (resolved.note() == null ? "" : ". " + resolved.note()));
+                continue;
+            }
+            var known = snapshots.current(repo.id(), key, commit);
+            known.ifPresent(modules::add);
+            if (known.isPresent() && known.get().commit() == null) {   // this commit's dependencies came from a CI upload
+                anyRead = true;
+                projects.status(repo.id(), key, "OK", null);
+                continue;
+            }
+            String note = resolved.note() + (known.isEmpty() ? "" : " Its dependencies from commit " + known.get().commit().substring(0, 12) + " are kept.");
+            projects.status(repo.id(), key, "FAILED", note);
+            problems.add((project.dir().isEmpty() ? "" : "In " + project.dir() + "/: ") + note);
+        }
+        if (!anyRead) {
+            // Deterministic for this commit: record it and wait for the next commit instead of retrying.
+            status(repo.id(), "FAILED", String.join(" ", problems) + " Commit " + commit.substring(0, 12) + ". See the log.");
+            return;
+        }
+        snapshots.importProjects(repo, commit, "refs/heads/" + repo.defaultBranch(), modules, "PATCHPROOF");
+        String note = "Commit " + commit.substring(0, 12) + ". " + String.join("; ", notes);
+        if (!problems.isEmpty()) note = String.join(" ", problems) + " " + note;
+        status(repo.id(), problems.isEmpty() ? "OK" : "PARTIAL", note + (missing == null ? "" : ". Not covered: " + missing));
     }
 
     private void status(long repoId, String status, String note) {

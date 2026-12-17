@@ -46,12 +46,13 @@ Early. Maven, npm and Python (uv, Poetry, requirements files) are supported. Don
 - scheduled runs and continuous checks (milestone 3);
 - an optional, bounded AI repair of builds an upgrade breaks (milestone 4, part 1);
 - cross-service integration tests, in containers or in your own CI, set up in the dashboard (milestone 4, part 2);
-- npm and Python, runs over mixed repositories, and resuming after a restart (milestone 5).
+- npm and Python, runs over mixed repositories, and resuming after a restart (milestone 5);
+- several projects in one repository, such as a Java backend and an npm frontend, in one pull request.
 
 Next:
 
 - Kafka and gRPC handshakes;
-- several projects in one repository (today: one project folder per repository).
+- Yarn, pnpm and private registries.
 
 See the [Roadmap](#roadmap) and `CLAUDE.md` for the full product brief.
 
@@ -222,6 +223,19 @@ PRs. `invoice-mailer` (requirements.txt) opens a **draft**: Jinja2 3.1 removed `
 
 To see a run survive a restart, stop the backend while it runs (`kill -9` is fine) and start it again. The
 repository it was working on starts over within two minutes, and the others are not repeated.
+
+## Run the monorepo demo (several projects in one repository)
+
+With the demo backend running:
+
+```bash
+./demo/run-monorepo.sh
+```
+
+`demo/storefront` holds `backend/` (Maven), `frontend/` (npm), `mailer/` (Python) and `examples/rates/` (Python, off by
+default because it looks like a sample). All upgrades go into one pull request. It stays a **draft**, because the
+mailer's tests fail. On **Repositories**, open **3 of 4 projects**, switch `mailer/` off and run again: the same pull
+request becomes **ready**. Turning on **AI repair** instead also gets it there.
 
 ## Run the integration test demo (two services together)
 
@@ -507,12 +521,8 @@ How PatchProof uses it:
   - it adds newly selected repositories and disables ones that were removed (history is kept);
   - it marks uninstalled installations;
   - it queues a refresh when a default branch moved without a push webhook.
-- **Inventory.** It clones at the commit and resolves the dependencies (see [Ecosystems](#ecosystems)). The project is
-  found automatically: the root, or else the shallowest matching subfolder, such as `backend/` in a monorepo.
-  One project per repository is covered; when there are several, Maven comes before npm before Python, and the
-  repository list names the ones left out. Inventory, version edits and the build all run in that folder, and PRs show repository-relative paths. To
-  override the folder, use `PUT /api/repositories/{id}/settings` with `{"projectDir":"services/api"}` (`""` =
-  root, `null` = detect). A repository with no supported project is marked so, with what is missing.
+- **Inventory.** It clones at the commit and resolves the dependencies (see [Ecosystems](#ecosystems)). Its
+  projects are found automatically (see [Several projects](#several-projects-in-one-repository)). A repository with no supported project is marked so, with what is missing.
   **Check again** (`POST /api/repositories/{id}/inventory`) takes the inventory again at the current head, also for repositories added by hand. CI uploads (below) keep working and remain an option for builds that need
   private registries.
 - **Local development.** GitHub cannot reach `localhost`. Use a tunnel (for example `cloudflared tunnel --url
@@ -573,6 +583,24 @@ container.
 - **Python version.** uv follows `.python-version` and `requires-python`, and downloads that version if needed.
 - **Not supported yet:** Yarn, pnpm, Bun, Pipenv, private registries, hash-pinned requirements without their `.in`
   file. Integration test containers only start Java services; use "Your CI" for others.
+
+### Several projects in one repository
+
+PatchProof finds every project in the top three folder levels, for example `backend/` (Maven) and `frontend/` (npm).
+
+- **One pull request.** Each project is patched, checked and built in its own folder. The pull request holds all
+  upgrades and is ready only when every changed project passes; otherwise it says which one failed.
+- **Choosing.** On **Repositories**, the projects link switches each project on or off and sets its build command. A
+  build command on the repository itself applies to the first project only.
+- **Off by default:** folders that look like samples or tests (`examples/`, `demo/`, `fixtures/`, `test/`, ...), unless
+  there is nothing else, and anything beyond 20 projects.
+- **Folders inside a project** belong to it (Maven modules, npm workspaces), unless they have their own
+  `package-lock.json`, `uv.lock` or `poetry.lock`.
+- **A project that cannot be read**, for example because of a broken lockfile, keeps its last known dependencies and
+  findings. The others carry on.
+- **AI repair** helps when the build of one project breaks, not when several do.
+- **Only one folder?** `PUT /api/repositories/{id}/settings` with `{"projectDir":"services/api"}` covers just that one
+  (`""` = the root, `null` = find them all). It also reaches folders deeper than three levels.
 
 ### AI repair
 
@@ -745,12 +773,15 @@ curl -fsS -X POST "$PATCHPROOF_URL/api/ingest/commit" -H "Authorization: Bearer 
 Every default-branch push uploads the resolved tree of all modules (needs maven-dependency-plugin 3.7.0+, which
 the script invokes explicitly). Uploads for other refs are stored but do not replace the current inventory.
 
+The upload covers the Maven project only. PatchProof reads the repository's other projects itself. With several Maven
+projects, upload each one and set `PATCHPROOF_PROJECT_DIR` to its folder.
+
 ## API
 
 | Method | Path | Auth |
 |---|---|---|
 | POST | `/api/ingest/maven-tree`, `/api/ingest/commit` | `Bearer <ingest token>` |
-| GET/POST | `/api/repositories` (`cloneUrl`, `buildCommand` optional), `PUT /api/repositories/{id}/settings`, `POST /api/repositories/{id}/ingest-token` | operator |
+| GET/POST | `/api/repositories` (`cloneUrl`, `buildCommand` optional), `PUT /api/repositories/{id}/settings`, `PUT /api/repositories/{id}/projects` (`{"projects":[{"dir":"frontend","ecosystem":"npm","enabled":true}]}`), `POST /api/repositories/{id}/ingest-token` | operator |
 | GET | `/api/findings?repositoryId=&status=OPEN\|RESOLVED`, `/api/findings/{id}` | operator |
 | GET/POST | `/api/scans` (`{"repositoryIds":[…],"remediate":true}`), `GET /api/scans/{id}` | operator |
 | GET | `/api/scans/{id}/attempts`, `/api/scans/{id}/reports/{summary\|failures}`, `/api/attempts/{id}/log` | operator |
@@ -815,7 +846,8 @@ the script invokes explicitly). Uploads for other refs are stored but do not rep
   - [x] npm lockfiles and workspaces; uv, Poetry and requirements files; semver and PEP 440 ordering;
   - [x] runs over mixed repositories with partial failures;
   - [x] resume after a restart: short leases renewed while work runs, leftover build containers stopped;
-  - [ ] several projects in one repository, Yarn and pnpm, private registries.
+  - [x] several projects in one repository, in one pull request;
+  - [ ] Yarn and pnpm, private registries.
 
 Still open: parent/BOM bumps (instead of managed pins) and
 release-note evidence are not implemented; build-SBOM association is deferred.

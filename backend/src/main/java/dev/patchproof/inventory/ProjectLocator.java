@@ -11,8 +11,8 @@ import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 /**
- * Finds the projects of one kind inside a repository: the root, or else the shallowest matching folders (monorepos
- * such as backend/ + frontend/). Folders below a found project are part of it, not other projects.
+ * Finds the projects of one kind inside a repository: the root and matching folders (monorepos such as backend/ +
+ * frontend/). Folders below a found project are part of it, unless they stand alone.
  */
 public final class ProjectLocator {
 
@@ -22,9 +22,8 @@ public final class ProjectLocator {
 
     private ProjectLocator() {}
 
-    /** Relative folders, shallowest first; "" is the root. */
-    public static List<String> find(Path repo, Predicate<Path> isProject) throws IOException {
-        if (isProject.test(repo)) return List.of("");
+    /** Relative folders, shallowest first; "" is the root. standsAlone: kept although it is below another project. */
+    public static List<String> find(Path repo, Predicate<Path> isProject, Predicate<Path> standsAlone) throws IOException {
         List<String> dirs;
         try (Stream<Path> files = Files.walk(repo, MAX_DEPTH)) {
             dirs = files.filter(Files::isDirectory)
@@ -36,8 +35,9 @@ public final class ProjectLocator {
                     .toList();
         }
         List<String> projects = new ArrayList<>();
+        if (isProject.test(repo)) projects.add("");
         for (String d : dirs) {
-            if (projects.stream().noneMatch(p -> d.startsWith(p + "/"))) projects.add(d);
+            if (projects.stream().noneMatch(p -> p.isEmpty() || d.startsWith(p + "/")) || standsAlone.test(repo.resolve(d))) projects.add(d);
         }
         return projects;
     }

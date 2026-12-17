@@ -5,7 +5,6 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
 import java.util.stream.Collectors;
 import org.springframework.stereotype.Component;
 
@@ -13,8 +12,10 @@ import org.springframework.stereotype.Component;
 @Component
 public class Ecosystems {
 
-    /** adapter is null when nothing supported was found; note then says what was seen. others: further projects. */
-    public record Detection(EcosystemAdapter adapter, String dir, List<String> others, String note) {}
+    public record Found(String dir, EcosystemAdapter adapter) {}
+
+    /** note: folders that look like a project but cannot be handled, and why; null when there are none. */
+    public record Detection(List<Found> projects, String note) {}
 
     private final List<EcosystemAdapter> adapters;
 
@@ -29,9 +30,9 @@ public class Ecosystems {
                 .orElseThrow(() -> new IllegalArgumentException("unsupported ecosystem " + ecosystem));
     }
 
-    /** The ecosystem of one folder. */
-    public Optional<EcosystemAdapter> at(Path dir) {
-        return adapters.stream().filter(a -> a.isProject(dir)).findFirst();
+    /** The projects of one folder: for example a pom.xml and a package.json side by side. */
+    public List<EcosystemAdapter> at(Path dir) {
+        return adapters.stream().filter(a -> a.isProject(dir)).toList();
     }
 
     public String missing(Path dir) {
@@ -42,25 +43,22 @@ public class Ecosystems {
         return adapters.stream().map(EcosystemAdapter::describe).collect(Collectors.joining(", "));
     }
 
+    /** Every project in the repository, main project first. */
     public Detection detect(Path repo) throws IOException {
-        EcosystemAdapter chosen = null;
-        String dir = null;
-        List<String> others = new ArrayList<>();
+        List<Found> projects = new ArrayList<>();
+        List<String> incomplete = new ArrayList<>();
         for (EcosystemAdapter a : adapters) {
-            for (String d : ProjectLocator.find(repo, a::isProject)) {
-                if (chosen == null) {
-                    chosen = a;
-                    dir = d;
-                } else {
-                    others.add((d.isEmpty() ? "the root" : d + "/") + " (" + a.ecosystem() + ")");
-                }
+            List<String> dirs = ProjectLocator.find(repo, a::isProject, a::standsAlone);
+            dirs.forEach(d -> projects.add(new Found(d, a)));
+            for (String d : ProjectLocator.find(repo, p -> a.missing(p) != null, p -> true)) {
+                // Inside a project of the same kind it is a part of that project, such as an npm workspace.
+                if (dev.patchproof.repository.Projects.isSample(d) || dirs.stream().anyMatch(p -> p.isEmpty() || d.startsWith(p + "/"))) continue;
+                incomplete.add((d.isEmpty() ? "" : "In " + d + "/: ") + a.missing(repo.resolve(d)));
             }
         }
-        if (chosen != null) return new Detection(chosen, dir, others, null);
-        for (String d : ProjectLocator.find(repo, p -> missing(p) != null)) {
-            return new Detection(null, null, List.of(), (d.isEmpty() ? "" : "In " + d + "/: ") + missing(repo.resolve(d)));
+        if (projects.isEmpty() && incomplete.isEmpty()) {
+            incomplete.add("No supported project found in the top " + ProjectLocator.MAX_DEPTH + " folder levels. Supported: " + supported() + ".");
         }
-        return new Detection(null, null, List.of(), "No supported project found in the top " + ProjectLocator.MAX_DEPTH
-                + " folder levels. Supported: " + supported() + ".");
+        return new Detection(projects, incomplete.isEmpty() ? null : incomplete.stream().limit(5).collect(Collectors.joining(" ")));
     }
 }

@@ -23,7 +23,8 @@ import tools.jackson.databind.JsonNode;
 @RequestMapping("/api/ingest")
 public class IngestController {
 
-    public record MavenTreeUpload(String repository, String commitSha, String ref, List<JsonNode> modules) {}
+    /** projectDir: the Maven project's folder, only needed when the repository has several. */
+    public record MavenTreeUpload(String repository, String commitSha, String ref, List<JsonNode> modules, String projectDir) {}
 
     private final RepositoryService repositories;
     private final SnapshotService snapshots;
@@ -56,7 +57,9 @@ public class IngestController {
             @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
             @RequestBody MavenTreeUpload upload) {
         var repo = authenticate(authorization, upload.repository());
-        var result = snapshots.importMaven(repo, upload.commitSha(), upload.ref(), upload.modules());
+        var result = snapshots.importMaven(repo, upload.commitSha(), upload.ref(), upload.modules(), upload.projectDir());
+        // The upload covers one project; read the others at the same commit.
+        if (result.otherProjects()) InventoryRefreshJobHandler.request(jobs, jdbc, repo.id(), upload.commitSha().trim().toLowerCase(java.util.Locale.ROOT));
         return ResponseEntity.status(result.created() ? HttpStatus.CREATED : HttpStatus.OK).body(result);
     }
 

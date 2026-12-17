@@ -221,6 +221,12 @@ public class IntegrationService {
                 .param("match", "{\"services\":[{\"repositoryId\":" + repositoryId + "}]}").query(Integer.class).single() > 0;
     }
 
+    /** Whether a test of this repository starts its jars in containers. */
+    public boolean startsContainers(long repositoryId) {
+        return jdbc.sql("SELECT count(*) FROM integration_setup WHERE enabled AND environment <> 'CI' AND config @> :match::jsonb")
+                .param("match", "{\"services\":[{\"repositoryId\":" + repositoryId + "}]}").query(Integer.class).single() > 0;
+    }
+
     private static Result notRun(long run, Setup s) {
         List<Check> checks = s.config().handshakes().stream().map(IntegrationTester::notRun).toList();
         return new Result(run, s.id(), s.name(), s.version(), s.required(), "NOT_RUN", null,

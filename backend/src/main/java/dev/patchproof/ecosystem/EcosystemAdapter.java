@@ -48,6 +48,11 @@ public interface EcosystemAdapter {
     /** Whether this folder is a project this adapter can handle completely. */
     boolean isProject(Path dir);
 
+    /** Whether a project below another one of the same kind is separate from it, rather than a module of it. */
+    default boolean standsAlone(Path dir) {
+        return false;
+    }
+
     /** For a folder that is almost a project: what is missing. Otherwise null. */
     default String missing(Path dir) {
         return null;

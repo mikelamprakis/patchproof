@@ -1,8 +1,8 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Bug, CircleNotch, FolderSimple, GitBranch, GithubLogo, Play, Plus, Wrench, ClockCounterClockwise, Copy } from "@phosphor-icons/react";
-import { api, type RepairStatus, type Repository } from "../api";
-import { ErrorAlert, SkeletonRows, StatusBadge, relativeTime, shortSha, useLoad } from "../components/ui";
+import { api, type RepairStatus, type Repository, type RepositoryProject } from "../api";
+import { ECOSYSTEM, ErrorAlert, SkeletonRows, StatusBadge, projectFolder, relativeTime, shortSha, useLoad } from "../components/ui";
 
 export function RepositoriesPage() {
   const navigate = useNavigate();
@@ -135,13 +135,15 @@ export function RepositoriesPage() {
   );
 }
 
-const ECOSYSTEM: Record<string, string> = { Maven: "Maven", npm: "npm", PyPI: "Python" };
-
 function RepoRow({ repo, checked, onToggle, onChanged, repair }: {
   repo: Repository; checked: boolean; onToggle: () => void; onChanged: () => void; repair: RepairStatus | null;
 }) {
   const canScan = repo.enabled && !!repo.snapshotId;
+  const projects = repo.projects ?? [];
+  const covered = projects.filter((p) => p.enabled);
+  const [editing, setEditing] = useState(false);
   return (
+    <Fragment>
     <tr className={repo.removedAt ? "removed" : undefined}>
       <td className="check">
         <input type="checkbox" checked={checked} onChange={onToggle} disabled={!canScan}
@@ -158,14 +160,19 @@ function RepoRow({ repo, checked, onToggle, onChanged, repair }: {
               <GithubLogo aria-hidden /> App
             </span>
           ) : null}
-          {repo.ecosystem && <span className="badge outline">{ECOSYSTEM[repo.ecosystem] ?? repo.ecosystem}</span>}
-          {repo.effectiveProjectDir && (
-            <span className="badge outline" title={`Project in ${repo.effectiveProjectDir}/${repo.projectDir == null ? " (detected)" : ""}`}>
-              <FolderSimple aria-hidden /> {repo.effectiveProjectDir}/
+          {covered.map((p) => (
+            <span key={`${p.dir}:${p.ecosystem}`} className="badge outline">
+              {p.dir && <><FolderSimple aria-hidden /> {p.dir}/ </>}{ECOSYSTEM[p.ecosystem] ?? p.ecosystem}
             </span>
-          )}
+          ))}
           {!repo.removedAt && <AiRepairToggle repo={repo} repair={repair} onChanged={onChanged} />}
         </div>
+        {!repo.removedAt && projects.length > 0 && (
+          <button className="link-btn" onClick={() => setEditing((v) => !v)} aria-expanded={editing}
+            aria-label={`Projects of ${repo.fullName}`}>
+            {projects.length === 1 ? "Project settings" : `${covered.length} of ${projects.length} projects`}
+          </button>
+        )}
       </td>
       <td>
         {repo.commitSha && (
@@ -199,6 +206,81 @@ function RepoRow({ repo, checked, onToggle, onChanged, repair }: {
         )}
       </td>
     </tr>
+    {editing && (
+      <tr>
+        <td colSpan={6} className="project-cell">
+          <ProjectSettings repo={repo} projects={projects} onClose={() => setEditing(false)} onSaved={onChanged} />
+        </td>
+      </tr>
+    )}
+    </Fragment>
+  );
+}
+
+/** Which projects of a repository PatchProof covers, and how each is built. */
+function ProjectSettings({ repo, projects, onClose, onSaved }: {
+  repo: Repository; projects: RepositoryProject[]; onClose: () => void; onSaved: () => void;
+}) {
+  const [draft, setDraft] = useState(() => projects.map((p) => ({ ...p, buildCommand: p.buildCommand ?? "" })));
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const none = draft.every((p) => !p.enabled);
+  const change = (i: number, patch: Partial<(typeof draft)[number]>) =>
+    setDraft((d) => d.map((p, n) => (n === i ? { ...p, ...patch } : p)));
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setError(null);
+    try {
+      await api.updateProjects(repo.id, draft.map(({ dir, ecosystem, enabled, buildCommand }) =>
+        ({ dir, ecosystem, enabled, buildCommand: buildCommand.trim() || null })));
+      onSaved();
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setSaving(false);
+    }
+  };
+  return (
+    <form onSubmit={save} className="stack" style={{ gap: 12 }}>
+      <p className="subtle">
+        {repo.projectDir != null
+          ? `Only ${projectFolder(repo.projectDir)} is covered: this repository has a fixed project folder.`
+          : "Every project PatchProof found. The upgrades of all selected projects go into one pull request."}
+      </p>
+      <ul className="project-list">
+        {draft.map((p, i) => {
+          const name = `${projectFolder(p.dir)} (${ECOSYSTEM[p.ecosystem] ?? p.ecosystem})`;
+          return (
+            <li key={`${p.dir}:${p.ecosystem}`}>
+              <label className="project-pick">
+                <input type="checkbox" checked={p.enabled} onChange={(e) => change(i, { enabled: e.target.checked })} />
+                <span>
+                  <code className="wrap-anywhere">{projectFolder(p.dir)}</code>{" "}
+                  <span className="badge outline">{ECOSYSTEM[p.ecosystem] ?? p.ecosystem}</span>{" "}
+                  {p.status === "FAILED" && <span className="badge fail">Not readable</span>}
+                  <span className="subtle project-meta">
+                    {p.note ?? (projects[i].enabled ? `${p.packages} packages` : "Off")}
+                  </span>
+                </span>
+              </label>
+              <label className="field">
+                <span className="field-help">Build command</span>
+                <input type="text" className="mono" value={p.buildCommand} disabled={!p.enabled}
+                  placeholder={i === 0 && repo.buildCommand ? repo.buildCommand : "Default"} aria-label={`Build command of ${name}`}
+                  onChange={(e) => change(i, { buildCommand: e.target.value })} />
+              </label>
+            </li>
+          );
+        })}
+      </ul>
+      {none && <p className="subtle" role="status">Keep at least one project selected.</p>}
+      {error && <ErrorAlert message={error} />}
+      <div className="row">
+        <button className="btn btn-sm btn-primary" type="submit" disabled={saving || none}>{saving ? "Saving…" : "Save"}</button>
+        <button className="btn btn-sm" type="button" onClick={onClose}>Cancel</button>
+      </div>
+    </form>
   );
 }
 
@@ -238,7 +320,9 @@ function AiRepairToggle({ repo, repair, onChanged }: { repo: Repository; repair:
 /** What PatchProof's own inventory job is doing (GitHub App repositories), or that a CI upload is awaited. */
 function InventoryState({ repo, onChanged }: { repo: Repository; onChanged: () => void }) {
   // A good inventory only needs words when it leaves something out.
-  const note = repo.inventoryNote?.match(/(not covered: .*|Not every version .*)$/i)?.[1];
+  const note = repo.inventoryNote?.match(/(Not covered: .*)$/)?.[1];
+  const failed = (repo.projects ?? []).filter((p) => p.enabled && p.status === "FAILED");
+  const remarks = (repo.projects ?? []).filter((p) => p.enabled && p.status !== "FAILED" && p.note);
   switch (repo.inventoryStatus) {
     case "QUEUED":
     case "RESOLVING":
@@ -262,6 +346,15 @@ function InventoryState({ repo, onChanged }: { repo: Repository; onChanged: () =
       return (
         <div className="inv-note">
           {!repo.commitSha && <span className="subtle">No inventory yet</span>}
+          {failed.map((p) => (
+            <div key={`${p.dir}:${p.ecosystem}`}>
+              <span className="badge fail">{projectFolder(p.dir)} not readable</span>
+              <div className="subtle wrap-anywhere">{p.note}</div>
+            </div>
+          ))}
+          {remarks.map((p) => (
+            <div key={`${p.dir}:${p.ecosystem}`} className="subtle">{p.dir && <><code>{p.dir}/</code>: </>}{p.note}</div>
+          ))}
           {note && <div className="subtle">{note}</div>}
           {repo.source === "MANUAL" && !repo.removedAt && (
             <RecheckButton repo={repo} onQueued={onChanged} label={repo.commitSha ? "Check again" : "Take inventory"} />

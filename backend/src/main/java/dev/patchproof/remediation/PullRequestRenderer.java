@@ -42,7 +42,13 @@ public final class PullRequestRenderer {
         if (!v.remainingAdvisories().isEmpty()) reasons.add("targeted advisories still match");
         if (!v.introducedFindings().isEmpty()) reasons.add("the upgrade introduces new advisories");
         if (!v.osvComplete()) reasons.add("the candidate could not be fully checked against OSV");
-        if (b != null && !b.passed()) {
+        if (b != null && !b.perProject().isEmpty()) {
+            for (var p : b.perProject()) {
+                if (p.build().passed()) continue;
+                reasons.add("the build of " + ProjectResults.label(p.dir(), p.ecosystem()) + ("NOT_RUN".equals(p.build().status()) ? " was skipped"
+                        : " failed") + (p.build().failedStage() == null ? "" : " at " + p.build().failedStage()));
+            }
+        } else if (b != null && !b.passed()) {
             reasons.add("the build failed" + (b.failedStage() == null ? "" : " at " + b.failedStage()));
         }
         if (repair != null && repair.repaired() && !repair.needsReview().isEmpty()) {
@@ -85,10 +91,12 @@ public final class PullRequestRenderer {
         }
 
         md.append("\n### Advisory scope and dependency paths\n\n");
+        boolean several = in.build() != null && !in.build().perProject().isEmpty();
         Set<String> seenPackages = new LinkedHashSet<>();
         for (Change c : in.plan().changes()) {
-            if (!seenPackages.add(c.packageName() + c.fromVersion())) continue;
-            md.append("**`").append(code(c.packageName())).append(":").append(code(c.fromVersion())).append("`**\n\n");
+            if (!seenPackages.add(c.packageName() + c.fromVersion() + (several ? c.file() : ""))) continue;
+            md.append("**`").append(code(c.packageName())).append(":").append(code(c.fromVersion())).append("`**")
+                    .append(several ? " in `" + code(c.file()) + "`" : "").append("\n\n");
             for (String id : c.advisories()) {
                 FindingInfo f = byAdvisory.get(id);
                 md.append("- ").append(advisoryLink(id));
@@ -133,22 +141,16 @@ public final class PullRequestRenderer {
         md.append("\n### Build\n\n");
         if (b == null) {
             md.append("Not run.\n");
+        } else if (several) {
+            md.append("Each project was built on its own:\n\n").append(buildTable(b));
+            appendBuildDetails(md, b);
         } else {
             md.append("- Command: `").append(code(b.command())).append("` (").append(cell(b.runner())).append(")\n");
             md.append("- Result: **").append(b.status().toLowerCase()).append("**")
                     .append(b.failedStage() == null ? "" : " at `" + code(b.failedStage()) + "`")
                     .append(" in ").append(String.format("%.1f", b.durationMs() / 1000.0)).append(" s\n");
             if (b.note() != null) md.append("- Note: ").append(cell(b.note())).append("\n");
-            if (!b.errorExcerpt().isEmpty()) {
-                md.append("\nBuild errors:\n\n```text\n");
-                b.errorExcerpt().forEach(l -> md.append(l.replace("```", "'''")).append("\n"));
-                md.append("```\n");
-            }
-            if (!b.artifacts().isEmpty()) {
-                md.append("\nArtifacts built from the candidate commit:\n\n");
-                b.artifacts().forEach(a -> md.append("- `").append(code(a.path())).append("` sha256 `")
-                        .append(a.sha256()).append("`\n"));
-            }
+            appendBuildDetails(md, b);
         }
 
         if (!in.tests().isEmpty()) {
@@ -217,6 +219,34 @@ public final class PullRequestRenderer {
                     + (a.failedStage() == null ? "" : " at " + a.failedStage());
             md.append("| ").append(a.number()).append(" | ").append(edits).append(" | ").append(cell(rebuild))
                     .append(" | ").append(cell(a.summary())).append(" |\n");
+        }
+        return md.toString();
+    }
+
+    private static void appendBuildDetails(StringBuilder md, Build b) {
+        if (!b.errorExcerpt().isEmpty()) {
+            md.append("\nBuild errors:\n\n```text\n");
+            b.errorExcerpt().forEach(l -> md.append(l.replace("```", "'''")).append("\n"));
+            md.append("```\n");
+        }
+        if (!b.artifacts().isEmpty()) {
+            md.append("\nArtifacts built from the candidate commit:\n\n");
+            b.artifacts().forEach(a -> md.append("- `").append(code(a.path())).append("` sha256 `")
+                    .append(a.sha256()).append("`\n"));
+        }
+    }
+
+    /** One row per project of a repository that has several. Shared with the reports. */
+    public static String buildTable(Build b) {
+        StringBuilder md = new StringBuilder("| Project | Command | Result |\n|---|---|---|\n");
+        for (var p : b.perProject()) {
+            Build own = p.build();
+            md.append("| ").append(cell(ProjectResults.label(p.dir(), p.ecosystem()))).append(" | `").append(code(own.command()).replace("|", "\\|"))
+                    .append("` (").append(cell(own.runner())).append(") | **").append(own.status().toLowerCase().replace('_', ' ')).append("**")
+                    .append(own.failedStage() == null ? "" : " at `" + code(own.failedStage()) + "`")
+                    .append(" in ").append(String.format("%.1f", own.durationMs() / 1000.0)).append(" s")
+                    .append(p.changed() ? "" : "; not changed, built for the integration tests")
+                    .append(own.note() == null ? "" : ". " + cell(own.note())).append(" |\n");
         }
         return md.toString();
     }

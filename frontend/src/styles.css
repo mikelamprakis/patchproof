@@ -360,6 +360,14 @@ input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--primary)
 .install-list .who { font-weight: 600; }
 .copy-field { display: flex; gap: var(--space-2); align-items: center; min-width: 0; }
 .copy-field code { flex: 1; min-width: 0; overflow-wrap: anywhere; background: var(--surface-muted); padding: 6px 8px; border-radius: var(--radius-sm); }
+.project-cell { background: var(--surface-muted); }
+.project-list, .project-builds { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-2); }
+.project-list li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 320px); gap: var(--space-2) var(--space-4); align-items: center; padding: var(--space-2) var(--space-3); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.project-pick { display: flex; gap: var(--space-3); align-items: center; min-height: 44px; cursor: pointer; }
+.project-pick input { flex: none; width: 18px; height: 18px; margin: 0; }
+.project-meta { display: block; }
+.project-builds li { display: flex; gap: var(--space-2); font-size: 14px; }
+.project-builds li > div { min-width: 0; }
 .inv-note { max-width: 34ch; }
 tr.removed td { color: var(--text-subtle); }
 @media (max-width: 900px) { .conn-grid { grid-template-columns: minmax(0, 1fr); } }
@@ -458,3 +466,5 @@ textarea.mono, input.mono { font-family: var(--font-mono); font-size: 13.5px; }
   .setup-form .segmented { align-self: stretch; }
   .setup-form .segmented button { flex: 1; }
 }
+@media (max-width: 760px) { .project-list li { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 640px) { .project-cell > form { position: sticky; left: var(--space-4); width: calc(100vw - 68px); } }

@@ -109,6 +109,11 @@ export function StatusBadge({ status }: { status: string | null }) {
 }
 
 /** module → … → vulnerable package, with the module and target highlighted. */
+export const ECOSYSTEM: Record<string, string> = { Maven: "Maven", npm: "npm", PyPI: "Python" };
+
+/** A project inside a repository, as people write it: "frontend/". */
+export const projectFolder = (dir: string) => (dir ? `${dir}/` : "root folder");
+
 export function PathView({ path }: { path: DependencyPath }) {
   return (
     <div className="path" aria-label={`Dependency path: ${path.path.join(" then ")}`}>

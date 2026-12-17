@@ -1,5 +1,7 @@
 package dev.patchproof.web;
 
+import dev.patchproof.inventory.ManualInventory;
+import dev.patchproof.repository.Projects;
 import dev.patchproof.repository.RepositoryService;
 import java.util.List;
 import java.util.Map;
@@ -22,13 +24,21 @@ public class RepositoryController {
 
     public record RegisterRequest(String fullName, String defaultBranch, String cloneUrl, String buildCommand) {}
 
-    /** projectDir: the project's folder ("" = root); null = detect it automatically. */
+    /** projectDir: cover only this folder ("" = root); null = find every project. */
     public record SettingsRequest(String cloneUrl, String buildCommand, String projectDir, Boolean aiRepair) {}
 
     private static final String LIST_SQL = """
             SELECT r.id, r.full_name, r.default_branch, r.enabled, r.clone_url, r.build_command, r.source, r.removed_at,
                    r.inventory_status, r.inventory_note, r.inventory_checked_at, r.ai_repair,
-                   r.project_dir, COALESCE(r.project_dir, r.detected_project_dir, '') AS effective_project_dir,
+                   r.project_dir,
+                   (SELECT json_agg(json_build_object('dir', p.dir, 'ecosystem', p.ecosystem, 'enabled', p.enabled,
+                                'buildCommand', p.build_command, 'status', p.status, 'note', p.note,
+                                'packages', (SELECT count(*) FROM snapshot_module m JOIN snapshot_package sp ON sp.module_id = m.id
+                                             WHERE m.snapshot_id = r.current_snapshot_id AND m.project_dir = p.dir
+                                               AND m.ecosystem = p.ecosystem))
+                                ORDER BY array_position(ARRAY['Maven', 'npm', 'PyPI'], p.ecosystem),
+                                         length(p.dir) - length(replace(p.dir, '/', '')) + (p.dir <> '')::int, p.dir)
+                    FROM repository_project p WHERE p.repository_id = r.id AND p.present)::text AS projects_json,
                    s.id AS snapshot_id, s.ecosystem, s.commit_sha, s.ref, s.imported_at, s.module_count, s.package_count,
                    (SELECT count(*) FROM finding f WHERE f.repository_id = r.id AND f.status = 'OPEN') AS open_findings,
                    (SELECT count(*) FROM finding f WHERE f.repository_id = r.id AND f.status = 'OPEN'
@@ -46,9 +56,13 @@ public class RepositoryController {
     private final ObjectMapper json;
     private final RepositoryService repositories;
     private final dev.patchproof.github.InstallationSync sync;
+    private final Projects projects;
+    private final ManualInventory manualInventory;
 
     public RepositoryController(JdbcClient jdbc, ObjectMapper json, RepositoryService repositories,
-                                dev.patchproof.github.InstallationSync sync) {
+                                dev.patchproof.github.InstallationSync sync, Projects projects, ManualInventory manualInventory) {
+        this.projects = projects;
+        this.manualInventory = manualInventory;
         this.sync = sync;
         this.jdbc = jdbc;
         this.json = json;
@@ -87,6 +101,16 @@ public class RepositoryController {
     public Map<String, Object> updateSettings(@PathVariable long id, @RequestBody SettingsRequest request) {
         repositories.updateSettings(id, request.cloneUrl(), request.buildCommand(), request.projectDir(), request.aiRepair());
         sync.refreshNow(id);   // app repositories: re-inventory with the new settings (no-op for manual ones)
+        return get(id);
+    }
+
+    public record ProjectsRequest(List<Projects.Change> projects) {}
+
+    /** Which projects of the repository are covered, and how each is built. A changed selection takes a new inventory. */
+    @PutMapping("/{id}/projects")
+    public Map<String, Object> updateProjects(@PathVariable long id, @RequestBody ProjectsRequest request) {
+        get(id);
+        if (projects.update(id, request.projects()) && !sync.refreshNow(id)) manualInventory.request(id);
         return get(id);
     }
 
