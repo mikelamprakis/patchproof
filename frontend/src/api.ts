@@ -263,7 +263,48 @@ export type RepairAttempt = {
   buildStatus: Build["status"] | null;
   failedStage: string | null;
   errorExcerpt: string[];
+  conversation?: RepairStep[] | null;
 };
+/** One step of a repair attempt: what the model wrote, or a tool call and its result (text). */
+export type RepairStep = {
+  kind: "model" | "tool";
+  text: string | null;
+  tool: string | null;
+  path: string | null;
+  error: boolean;
+  oldText: string | null;
+  newText: string | null;
+};
+export type RepairProvider = "none" | "anthropic" | "openai";
+export type RepairSettingsValues = {
+  provider: RepairProvider | "recorded";
+  model: string;
+  baseUrl: string;
+  effort: string;
+  maxAttempts: number;
+  timeLimitMinutes: number;
+  maxChangedLines: number;
+};
+export type RepairSettingsView = RepairStatus & {
+  source: "config" | "dashboard" | null;
+  editable: boolean;
+  problem: string | null;
+  settings: RepairSettingsValues;
+  keySaved: boolean;
+  efforts: string[];
+};
+/** apiKey: null keeps the saved key, "" removes it. */
+export type RepairSettingsUpdate = {
+  provider: RepairProvider;
+  model: string | null;
+  baseUrl: string | null;
+  effort: string | null;
+  apiKey: string | null;
+  maxAttempts: number;
+  timeLimitMinutes: number;
+  maxChangedLines: number;
+};
+export type RepairTest = { ok: boolean; provider: string; reply?: string; error?: string; millis: number };
 export type Repair = {
   status: "REPAIRED" | "FAILED" | "NO_EDITS" | "ERROR" | "UNAVAILABLE";
   provider: string | null;
@@ -443,6 +484,9 @@ export const api = {
   updateProjects: (id: number, projects: Pick<RepositoryProject, "dir" | "ecosystem" | "enabled" | "buildCommand">[]) =>
     request<Repository>("PUT", `/api/repositories/${id}/projects`, { projects }),
   repairStatus: () => request<RepairStatus>("GET", "/api/repair"),
+  repairSettings: () => request<RepairSettingsView>("GET", "/api/repair/settings"),
+  saveRepairSettings: (u: RepairSettingsUpdate) => request<RepairSettingsView>("PUT", "/api/repair/settings", u),
+  testRepair: (u: RepairSettingsUpdate) => request<RepairTest>("POST", "/api/repair/test", u),
   registerRepository: (r: { fullName: string; defaultBranch: string; cloneUrl?: string; buildCommand?: string }) =>
     request<{ repository: { id: number; fullName: string }; ingestToken: string }>("POST", "/api/repositories", r),
   findings: (params: { repositoryId?: string; status?: string }) => {

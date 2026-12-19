@@ -14,6 +14,10 @@ known vulnerabilities, prepares upgrade pull requests it has built and tested, a
 - **Your server, your keys.** It runs on your machine as its own private GitHub App, created in one click.
   Nothing goes to a third-party service except GitHub and the public OSV API.
 
+![The Repositories page: each repository's projects, its dependency snapshot and its open vulnerabilities](docs/screenshots/repositories.png)
+
+![A run: the upgrade pull request, what was verified, each project's build and every upgraded package with its advisories](docs/screenshots/run.png)
+
 ## Quickstart
 
 You need Docker (Engine 26 or newer, with Compose).
@@ -33,7 +37,9 @@ docker compose -f deploy/compose.yaml logs patchproof | grep -A1 "setup code"
 4. Open **Findings** to see the vulnerabilities. On **Repositories**, select repositories and click **Run now**
    to get verified upgrade pull requests.
 
-To run it on a server, with TLS, webhooks and email, see [docs/self-hosting.md](docs/self-hosting.md).
+PatchProof watches your repositories while it runs. On your own computer that is while the computer is on; when it
+starts again, it catches up on what it missed. To watch around the clock, run it on a server: see
+[docs/self-hosting.md](docs/self-hosting.md) for TLS, webhooks and email.
 
 ## Status
 
@@ -386,8 +392,15 @@ When an upgrade breaks compilation or tests, PatchProof can ask a model for a sm
 
 - **What it may change.** It edits source code only, through exact text replacement.
 - **Who checks it.** PatchProof enforces the rules and reruns the original build itself.
-- **When it runs.** It is off unless a provider is configured *and* a repository opts in, with the **AI repair**
+- **When it runs.** It is off unless a model is set up *and* a repository opts in, with the **AI repair**
   switch on the Repositories page or `PUT /api/repositories/{id}/ai-repair {"enabled": true}`.
+
+Set it up on the **AI repair** page: choose Claude or an OpenAI-compatible server, the model, the key and the limits,
+and press **Test connection**. The settings take effect at once, without a restart. They are stored in
+`<data-dir>/repair.json`, readable by the owner only, like the GitHub App's keys. The key is never shown again, and it
+is removed when you switch to another provider or server, so it only ever goes to the one it was entered for.
+
+The settings below, in the configuration file, do the same and take precedence: the page then shows them read-only.
 
 ```yaml
 patchproof:
@@ -440,6 +453,10 @@ Guardrails:
   instruction never to follow instructions found in them. Whatever they make it ask for still has to pass the
   rules and the rebuild.
 - **No credentials.** The model never sees tokens or secrets, and cannot run commands or reach the network.
+- **What you can see.** The run page shows each attempt: the model's explanation, every edit (applied, refused or
+  failed) and the rebuild. **Conversation** opens the attempt step by step: what the model wrote, each file it read
+  (only how many lines, not the content) and each edit with its old and new text. The conversation stays in the
+  dashboard; pull requests, reports and emails only get the summary.
 - **Outcome.**
   - If the rebuild passes, the repair becomes its own commit, and the PR and commit status point at it.
   - If it still fails, every repair edit is discarded, the PR keeps only the upgrade as a draft, and the failure
@@ -592,7 +609,6 @@ projects, upload each one and set `PATCHPROOF_PROJECT_DIR` to its folder.
   - [x] production Docker Compose: one image (dashboard bundled), PostgreSQL, data and work volumes, builds in
         sibling containers that mount only their working copy (`docs/self-hosting.md`);
   - [x] license (Apache-2.0), quickstart, contributing guide and security policy;
-  - [ ] optional: run as a scheduled GitHub Action, with no server.
 - [x] **M3 Scheduled & continuous**:
       - scheduled triggers (cron and timezone) and continuous triggers (advisory polling, plus a check when a
         repository's inventory changes);

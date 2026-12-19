@@ -90,7 +90,7 @@ class OpenAiCompatibleRepairModelTest {
     @Test
     void needsAModelAndAnHttpUrl() {
         assertThatThrownBy(() -> new OpenAiCompatibleRepairModel(null, null, " ", ChatCompletionsStub.JSON))
-                .hasMessageContaining("PATCHPROOF_REPAIR_MODEL");
+                .hasMessageContaining("needs a model name");
         assertThatThrownBy(() -> new OpenAiCompatibleRepairModel("file:///etc", null, "m", ChatCompletionsStub.JSON))
                 .hasMessageContaining("http(s) URL");
         assertThat(new OpenAiCompatibleRepairModel(null, "k", "gpt-x", ChatCompletionsStub.JSON).describe())

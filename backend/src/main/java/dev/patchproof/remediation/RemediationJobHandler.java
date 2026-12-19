@@ -21,6 +21,7 @@ import dev.patchproof.remediation.RemediationModel.Repair;
 import dev.patchproof.remediation.RemediationModel.Verification;
 import dev.patchproof.remediation.RemediationPlanner.Decision;
 import dev.patchproof.repair.BuildRepairer;
+import dev.patchproof.repair.RepairSettings;
 import dev.patchproof.repository.Projects;
 import dev.patchproof.repository.Projects.Project;
 import dev.patchproof.scan.RunCoordinator;
@@ -69,7 +70,7 @@ public class RemediationJobHandler implements JobHandler {
     private final GitHubTokenProvider tokens;
     private final RunCoordinator coordinator;
     private final PatchProofProperties props;
-    private final BuildRepairer repairer;
+    private final RepairSettings repairSettings;
     private final Ecosystems ecosystems;
     private final IntegrationService integration;
     private final Projects projects;
@@ -77,11 +78,11 @@ public class RemediationJobHandler implements JobHandler {
     public RemediationJobHandler(JdbcClient jdbc, ObjectMapper json, RemediationPlanner planner,
                                  CandidateVerifier verifier, BuildRunner builds, CommandRunner commands,
                                  GitHubClient github, GitHubTokenProvider tokens, RunCoordinator coordinator,
-                                 PatchProofProperties props, BuildRepairer repairer, IntegrationService integration,
+                                 PatchProofProperties props, RepairSettings repairSettings, IntegrationService integration,
                                  Ecosystems ecosystems, Projects projects) {
         this.projects = projects;
         this.ecosystems = ecosystems;
-        this.repairer = repairer;
+        this.repairSettings = repairSettings;
         this.integration = integration;
         this.jdbc = jdbc;
         this.json = json;
@@ -203,10 +204,11 @@ public class RemediationJobHandler implements JobHandler {
             if (repo.aiRepair() && broken.stream().anyMatch(p -> verifications.containsKey(p) && BuildRepairer.repairable(results.get(p)))) {
                 Project project = broken.getFirst();
                 Build failed = results.get(project);
+                BuildRepairer repairer = repairSettings.repairer();
                 if (!repairer.available() || broken.size() > 1) {
                     repair = new Repair("UNAVAILABLE", null, broken.size() > 1
                             ? "The builds of " + broken.size() + " projects fail. AI repair only helps when a single project is broken."
-                            : "AI repair is on for this repository, but no repair provider is configured (patchproof.repair.provider).",
+                            : "AI repair is on for this repository, but no model is set up yet: choose one on the AI repair page.",
                             failed.failedStage(), failed.errorExcerpt(), List.of(), null, null, List.of(), List.of());
                 } else {
                     stage(a, "REPAIRING");

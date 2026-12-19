@@ -303,7 +303,7 @@ function AiRepairToggle({ repo, repair, onChanged }: { repo: Repository; repair:
   if (!repair) return null;
   const unavailable = !repair.available && !repo.aiRepair;
   const title = unavailable
-    ? "No repair provider is configured (patchproof.repair.provider)"
+    ? "Set up a model on the AI repair page first"
     : `When the upgrade breaks compilation or tests, ${repair.provider ?? "the model"} may propose small source edits: at most `
       + `${repair.maxAttempts} attempts, ${repair.timeLimitMinutes} min and ${repair.maxChangedLines} changed lines. `
       + "PatchProof reruns the build; test or security changes keep the PR a draft.";

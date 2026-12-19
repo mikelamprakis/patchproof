@@ -17,7 +17,8 @@ COPY backend/pom.xml ./
 RUN --mount=type=cache,target=/root/.m2 mvn -q -B dependency:go-offline
 COPY backend/src ./src
 COPY --from=dashboard /ui/dist ./src/main/resources/static
-RUN --mount=type=cache,target=/root/.m2 mvn -q -B -o package -DskipTests \
+# Not offline: dependency:go-offline misses some transitive artifacts (e.g. of the Anthropic SDK).
+RUN --mount=type=cache,target=/root/.m2 mvn -q -B package -DskipTests \
     && cp "$(ls target/*.jar | grep -v -- '-plain' | head -1)" /patchproof.jar
 
 # --- runtime -------------------------------------------------------------------------------------------------

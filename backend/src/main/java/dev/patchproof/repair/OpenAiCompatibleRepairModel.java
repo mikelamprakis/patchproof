@@ -33,8 +33,7 @@ final class OpenAiCompatibleRepairModel implements RepairModel {
 
     OpenAiCompatibleRepairModel(String baseUrl, String apiKey, String model, ObjectMapper json) {
         if (model == null || model.isBlank()) {
-            throw new IllegalStateException("The openai repair provider needs a model: set patchproof.repair.model "
-                    + "(PATCHPROOF_REPAIR_MODEL), for example gpt-5.2 or qwen3-coder");
+            throw new IllegalStateException("An OpenAI-compatible server needs a model name, for example gpt-5.2 or qwen3-coder");
         }
         String base = baseUrl == null || baseUrl.isBlank() ? OPENAI : baseUrl.strip();
         while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
@@ -71,7 +70,7 @@ final class OpenAiCompatibleRepairModel implements RepairModel {
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("model", model);
             body.put("messages", history);
-            body.put("tools", tools);
+            if (!tools.isEmpty()) body.put("tools", tools);
             Map<String, Object> response = post(body);
 
             Map<String, Object> choice = first(response.get("choices"));
@@ -125,7 +124,7 @@ final class OpenAiCompatibleRepairModel implements RepairModel {
         int status = response.statusCode();
         if (status == 401 || status == 403) {
             throw new IllegalStateException("The model API at " + host + " refused the credentials (HTTP " + status
-                    + "); check PATCHPROOF_REPAIR_API_KEY");
+                    + "); check the API key");
         }
         if (status / 100 != 2) {
             throw new IllegalStateException("The model API at " + host + " returned HTTP " + status + errorDetail(response.body()));

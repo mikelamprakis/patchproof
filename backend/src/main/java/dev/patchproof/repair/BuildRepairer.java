@@ -8,6 +8,7 @@ import dev.patchproof.remediation.RemediationModel.Plan;
 import dev.patchproof.remediation.RemediationModel.Repair;
 import dev.patchproof.remediation.RemediationModel.RepairAttempt;
 import dev.patchproof.remediation.RemediationModel.RepairEdit;
+import dev.patchproof.remediation.RemediationModel.RepairStep;
 import dev.patchproof.scm.GitWorkspace;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -26,9 +27,6 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.stereotype.Component;
-import tools.jackson.databind.ObjectMapper;
 
 /**
  * The bounded repair loop for a build that an upgrade broke. Per attempt, the model gets the build errors, the
@@ -41,7 +39,6 @@ import tools.jackson.databind.ObjectMapper;
  * and whatever they make it ask for still has to pass the policy and the rebuild. The model never sees
  * credentials and cannot run commands.
  */
-@Component
 public class BuildRepairer {
 
     private static final Logger log = LoggerFactory.getLogger(BuildRepairer.class);
@@ -99,22 +96,13 @@ public class BuildRepairer {
     /** build: the build to report (the passing rebuild when repaired, the original failure otherwise). */
     public record Result(Repair repair, Build build, String commit) {}
 
+    private static final int MAX_STEP_CHARS = 4000;
+
     private final PatchProofProperties.Repair settings;
     private final RepairModel model;
 
-    @Autowired
-    public BuildRepairer(PatchProofProperties props, ObjectMapper json) {
-        this(props.repair(), switch (props.repair().provider()) {
-            case "anthropic" -> new AnthropicRepairModel(props.repair().apiKey(), props.repair().model(), props.repair().effort());
-            case "openai" -> new OpenAiCompatibleRepairModel(props.repair().baseUrl(), props.repair().apiKey(),
-                    props.repair().model(), json);
-            case "recorded" -> new RecordedRepairModel(Path.of(props.repair().recordedFile()).toAbsolutePath().normalize(), json);
-            case "none", "" -> null;
-            default -> throw new IllegalStateException("patchproof.repair.provider must be none, anthropic, openai or recorded");
-        });
-    }
-
-    BuildRepairer(PatchProofProperties.Repair settings, RepairModel model) {
+    /** model null: the repair is switched off. {@link RepairSettings} holds the one in use. */
+    public BuildRepairer(PatchProofProperties.Repair settings, RepairModel model) {
         this.settings = settings;
         this.model = model;
     }
@@ -160,36 +148,44 @@ public class BuildRepairer {
                     RepairModel.Turn t = conversation.next(results);
                     c.heartbeat().run();
                     stop = t.stopReason();
-                    if (!t.text().isBlank()) summary = t.text();
+                    if (!t.text().isBlank()) {
+                        summary = t.text();
+                        state.steps.add(RepairStep.model(clip(t.text().strip())));
+                    }
                     if (t.calls().isEmpty()) break;
                     if (turn == settings.maxTurns()) {
                         stop = "turn_limit";
+                        for (RepairModel.ToolCall call : t.calls()) {
+                            state.steps.add(step(c, call, "not carried out: the turn limit was reached", true));
+                        }
                         break;
                     }
                     List<RepairModel.ToolResult> next = new ArrayList<>();
                     for (RepairModel.ToolCall call : t.calls()) {
-                        next.add(execute(c, call, state, needsReview, budget));
+                        RepairModel.ToolResult r = execute(c, call, state, needsReview, budget);
+                        next.add(r);
+                        state.steps.add(step(c, call, outcome(call, r), r.error()));
                     }
                     results = next;
                 }
 
                 if (state.applied == 0) {
                     attempts.add(new RepairAttempt(n, millis(started), summary(summary, stop), stop, state.edits,
-                            null, null, List.of()));
+                            null, null, List.of(), state.steps));
                     note = "refusal".equals(stop) ? "The model declined to make this change."
                             : "The model proposed no edit that could be applied.";
                     break;
                 }
                 if (Instant.now().isAfter(deadline)) {
                     attempts.add(new RepairAttempt(n, millis(started), summary(summary, stop), stop, state.edits,
-                            "NOT_RUN", null, List.of()));
+                            "NOT_RUN", null, List.of(), state.steps));
                     note = "Stopped at the time limit of " + human(settings.timeLimit()) + " before rebuilding.";
                     break;
                 }
                 current = c.rebuild().run();
                 c.heartbeat().run();
                 attempts.add(new RepairAttempt(n, millis(started), summary(summary, stop), stop, state.edits,
-                        current.status(), current.failedStage(), current.errorExcerpt()));
+                        current.status(), current.failedStage(), current.errorExcerpt(), state.steps));
                 if (current.passed()) {
                     String diff = truncate(c.git().diff("HEAD"));
                     List<String> files = c.git().changedFiles();
@@ -234,7 +230,31 @@ public class BuildRepairer {
 
     private static final class AttemptState {
         final List<RepairEdit> edits = new ArrayList<>();
+        final List<RepairStep> steps = new ArrayList<>();
         int applied;
+    }
+
+    /**
+     * One tool call for the conversation log. Edits keep their old and new text (it is the repository's own code,
+     * like the diff); reads keep only how much was read, so whole files stay out of the log.
+     */
+    private static RepairStep step(Context c, RepairModel.ToolCall call, String result, boolean error) {
+        String path = string(call.input(), "path");
+        String shown = path == null || RepairPolicy.normalise(path) == null ? path : repoPath(c, RepairPolicy.normalise(path));
+        boolean edit = REPLACE.equals(call.name());
+        return RepairStep.tool(call.name(), shown, error, clip(result),
+                edit ? clip(string(call.input(), "old_text")) : null, edit ? clip(string(call.input(), "new_text")) : null);
+    }
+
+    private static String outcome(RepairModel.ToolCall call, RepairModel.ToolResult r) {
+        if (r.error() || !READ_FILE.equals(call.name())) return r.content();
+        int lines = r.content().isEmpty() ? 0 : r.content().split("\n", -1).length;
+        return "Read " + lines + " line" + (lines == 1 ? "" : "s") + ".";
+    }
+
+    private static String clip(String s) {
+        if (s == null) return null;
+        return s.length() <= MAX_STEP_CHARS ? s : s.substring(0, MAX_STEP_CHARS) + "\n… (" + (s.length() - MAX_STEP_CHARS) + " more characters)";
     }
 
     private RepairModel.ToolResult execute(Context c, RepairModel.ToolCall call, AttemptState state,

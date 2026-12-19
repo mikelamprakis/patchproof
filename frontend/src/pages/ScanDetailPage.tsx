@@ -4,7 +4,7 @@ import {
   ArrowLeft, ArrowSquareOut, ArrowsClockwise, CheckCircle, EnvelopeSimple, FileText, GitPullRequest,
   Prohibit, Sparkle, Terminal, WarningOctagon, XCircle,
 } from "@phosphor-icons/react";
-import { api, type Attempt, type EmailDelivery, type Outcome, type Repair, type ScanRun } from "../api";
+import { api, type Attempt, type EmailDelivery, type Outcome, type Repair, type RepairStep, type ScanRun } from "../api";
 import { ECOSYSTEM, ErrorAlert, SkeletonRows, StatusBadge, duration, formatTime, projectFolder, shortSha, useLoad } from "../components/ui";
 import { IntegrationResultView } from "../components/IntegrationResult";
 import { RunCard, isActive } from "./ScansPage";
@@ -403,6 +403,7 @@ function RepairPanel({ repair }: { repair: Repair }) {
                 ))}
               </ul>
             )}
+            {t.conversation && t.conversation.length > 0 && <Conversation steps={t.conversation} />}
           </li>
         ))}
       </ol>
@@ -425,6 +426,40 @@ function RepairPanel({ repair }: { repair: Repair }) {
         </details>
       )}
     </section>
+  );
+}
+
+/** The attempt step by step: what the model wrote and each file it read or changed, with PatchProof's answer. */
+function Conversation({ steps }: { steps: RepairStep[] }) {
+  const calls = steps.filter((s) => s.kind === "tool").length;
+  return (
+    <details className="excerpt conversation">
+      <summary>Conversation ({calls} tool call{calls === 1 ? "" : "s"})</summary>
+      <ol className="steps-log">
+        {steps.map((s, i) => s.kind === "model" ? (
+          <li key={i} className="step-model">
+            <span className="step-who">Model</span>
+            <p className="wrap-anywhere">{s.text}</p>
+          </li>
+        ) : (
+          <li key={i} className={s.error ? "step-tool step-error" : "step-tool"}>
+            <span className="step-who">{s.tool === "read_file" ? "Read" : s.tool === "replace_in_file" ? "Edit" : s.tool}</span>
+            <div style={{ minWidth: 0 }}>
+              <code className="wrap-anywhere">{s.path ?? "(no path)"}</code>
+              {(s.oldText != null || s.newText != null) && (
+                <pre className="diff step-edit">
+                  {(s.oldText ?? "").split("\n").map((l, n) => <span key={`o${n}`} className="del">- {l}{"\n"}</span>)}
+                  {(s.newText ?? "").split("\n").map((l, n) => <span key={`n${n}`} className="add">+ {l}{"\n"}</span>)}
+                </pre>
+              )}
+              <div className={s.error ? "fail-fg" : "subtle"}>
+                <span className="sr-only">{s.error ? "Refused or failed: " : "Result: "}</span>{s.text}
+              </div>
+            </div>
+          </li>
+        ))}
+      </ol>
+    </details>
   );
 }
 

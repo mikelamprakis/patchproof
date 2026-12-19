@@ -63,7 +63,23 @@ public final class RemediationModel {
 
     /** One repair attempt: the model's edits, then the original build rerun by PatchProof. */
     public record RepairAttempt(int number, long durationMs, String summary, String stopReason, List<RepairEdit> edits,
-                                String buildStatus, String failedStage, List<String> errorExcerpt) {}
+                                String buildStatus, String failedStage, List<String> errorExcerpt,
+                                List<RepairStep> conversation) {}
+
+    /**
+     * One step of a repair attempt's conversation, for the dashboard only (never in PRs, reports or email).
+     * kind: model (what the model wrote) or tool (a call PatchProof carried out or refused, and its result).
+     */
+    public record RepairStep(String kind, String text, String tool, String path, boolean error, String oldText,
+                             String newText) {
+        public static RepairStep model(String text) {
+            return new RepairStep("model", text, null, null, false, null, null);
+        }
+
+        public static RepairStep tool(String tool, String path, boolean error, String result, String oldText, String newText) {
+            return new RepairStep("tool", result, tool, path, error, oldText, newText);
+        }
+    }
 
     /**
      * The bounded AI repair of a build the upgrade broke. status: REPAIRED (build passes, repair committed),

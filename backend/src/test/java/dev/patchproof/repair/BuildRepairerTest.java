@@ -1,5 +1,7 @@
 package dev.patchproof.repair;
 
+import dev.patchproof.remediation.RemediationModel;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 import dev.patchproof.config.PatchProofProperties;
@@ -81,6 +83,21 @@ class BuildRepairerTest {
         assertThat(edits).extracting(RepairEdit::status).containsExactly("REFUSED", "REFUSED", "REFUSED", "APPLIED", "APPLIED");
         assertThat(edits.get(0).reason()).contains("build files");
         assertThat(edits.get(1).reason()).contains("CI and deployment");
+        // The conversation log: what the model wrote, and each call with its result. Reads keep no file content.
+        var steps = result.repair().attempts().getFirst().conversation();
+        assertThat(steps).extracting(RemediationModel.RepairStep::kind)
+                .containsExactly("model", "tool", "tool", "tool", "tool", "tool", "tool", "model");
+        assertThat(steps.get(0).text()).isEqualTo("Fixing the import.");
+        assertThat(steps.get(1).error()).isTrue();
+        assertThat(steps.get(1).text()).startsWith("refused: ");
+        assertThat(steps.get(4).tool()).isEqualTo("read_file");
+        assertThat(steps.get(4).error()).isTrue();
+        var edit = steps.get(5);
+        assertThat(edit.path()).isEqualTo("src/main/java/demo/Feed.java");
+        assertThat(edit.error()).isFalse();
+        assertThat(edit.oldText()).isEqualTo("import lib.Old;");
+        assertThat(edit.newText()).isEqualTo("import lib.New;");
+        assertThat(steps.getLast().text()).isEqualTo("Renamed Old to New.");
         assertThat(read("pom.xml")).doesNotContain("hack");
         assertThat(read(".github/workflows/ci.yml")).isEqualTo("on: push\n");
         assertThat(read("src/main/java/demo/Feed.java")).contains("new New()");

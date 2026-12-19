@@ -15,6 +15,7 @@ import { GitHubPage } from "./pages/GitHubPage";
 import { SetupPage } from "./pages/SetupPage";
 import { AutomationPage } from "./pages/AutomationPage";
 import { IntegrationPage } from "./pages/IntegrationPage";
+import { AiRepairPage } from "./pages/AiRepairPage";
 
 function App() {
   const [user, setUser] = useState<string | null | undefined>(undefined);
@@ -46,6 +47,7 @@ function App() {
         <Route path="automation" element={<AutomationPage />} />
         <Route path="integration" element={<IntegrationPage />} />
         <Route path="github" element={<GitHubPage />} />
+        <Route path="ai-repair" element={<AiRepairPage />} />
         <Route path="*" element={<p>Page not found.</p>} />
       </Route>
     </Routes>
